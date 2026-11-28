@@ -102,6 +102,20 @@ ffprobe se atasca y el cliente espera al fichero completo. El plugin
 }
 ```
 
+### Cooldown visible y selección manual
+
+`/status?key=...&release=<id>` **conserva el estado real del release pedido**:
+si está en cooldown devuelve `state=UNAVAILABLE`,
+`playback_state=unavailable`, `reason=stream_bad_swarm` y `release_id=<id>`.
+El rescate local no se aplica cuando hay `release` explícito (sólo se aplica
+en la consulta sin release). Junto al estado se devuelven `versions` y
+`recommended_release_id`, así el plugin Medusa puede anunciar el problema y
+ofrecer alternativas en la interfaz sin reproducirlas automáticamente.
+
+El `.strm` principal es multiversión (sin `release`) y cada variante lleva
+`&release=<id>`. Abrir una variante es una selección manual: TOD respeta ese
+release mientras sea reproducible, aunque haya otra fuente recomendada.
+
 El plugin es de servidor: el cliente sigue hablando solo con Jellyfin. TOD
 no se expone; el `.strm` apunta a `127.0.0.1` y Jellyfin lo proxya. Para
 amigos fuera de la red se comparten cuentas de Jellyfin (con TLS o reverse
