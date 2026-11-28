@@ -217,9 +217,9 @@ SETTINGS: tuple[Setting, ...] = (
         "Reproducción directa con fichero local", kind="bool",
         env="CATALOGO_STRM_DIRECT_LOCAL", default=False,
         help=(
-            "Escribe la ruta del fichero en el .strm cuando ya existe en "
-            "local, para que Jellyfin reproduzca sin pasar por TOD. Sin "
-            "fichero, el .strm sigue apuntando al proxy."
+            "Experimental: escribe la ruta POSIX en el .strm cuando existe "
+            "en local. Jellyfin 12.4 rechaza rutas locales en .strm; déjalo "
+            "desactivado para que el plugin resuelva el fichero sin proxy."
         ),
     ),
     # Seguridad

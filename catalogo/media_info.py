@@ -13,6 +13,7 @@ saltarse el probe remoto.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from contextlib import closing
@@ -363,6 +364,40 @@ def _file_path(
     return None
 
 
+def _local_file_path(resolution: Any) -> str | None:
+    """Ruta local legible si la resolución ya es un fichero completo en disco."""
+    if resolution is None or resolution.source not in ("library", "local_seed"):
+        return None
+    raw = resolution.path
+    if not raw:
+        return None
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute() or not candidate.is_file():
+        return None
+    try:
+        stat = candidate.stat()
+    except OSError:
+        return None
+    if stat.st_size <= 0 or not os.access(str(candidate), os.R_OK):
+        return None
+    return str(candidate)
+
+
+def _with_local_metadata(
+    payload: dict[str, Any],
+    resolution: Any,
+    local_path: str | None,
+) -> dict[str, Any]:
+    out = dict(payload)
+    if local_path and resolution is not None:
+        out["local_path"] = local_path
+        out["source_kind"] = resolution.source
+    else:
+        out.pop("local_path", None)
+        out.pop("source_kind", None)
+    return out
+
+
 def build_media_info(
     db_path: str,
     key: str,
@@ -382,6 +417,7 @@ def build_media_info(
         resolution = None
     if resolution is not None:
         release_id = resolution.release_id or release_id
+    local_path = _local_file_path(resolution)
     with closing(connect(db_path)) as conn:
         asset = conn.execute(
             "SELECT * FROM media_items WHERE key = ? OR media_id = ? LIMIT 1",
@@ -428,7 +464,7 @@ def build_media_info(
         if cache_key is not None and cache_key in _CACHE:
             cached = dict(_CACHE[cache_key])
             cached["key"] = key
-            return cached
+            return _with_local_metadata(cached, resolution, local_path)
         if path is not None and file_size and file_size >= MIN_PROBE_BYTES:
             info = probe_file(path, file_size)
             if info is not None and info.get("video") is not None:
@@ -444,11 +480,12 @@ def build_media_info(
                     _CACHE[cache_key] = dict(info)
                     if len(_CACHE) > CACHE_MAX:
                         _CACHE.pop(next(iter(_CACHE)))
-                return info
-        return _release_fallback(
+                return _with_local_metadata(info, resolution, local_path)
+        fallback = _release_fallback(
             asset,
             release,
             key=key,
             release_id=release_id,
             file_size=file_size,
         )
+        return _with_local_metadata(fallback, resolution, local_path)

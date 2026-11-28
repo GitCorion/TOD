@@ -134,3 +134,65 @@ def test_media_info_normalizes_ffprobe_streams():
     assert info["audio"][0]["channels"] == 6
     assert info["audio"][0]["language"] == "spa"
     assert info["subtitles"][0]["codec"] == "subrip"
+
+
+def test_media_info_exposes_local_path_for_library_file(tmp_path):
+    db, _asset_id, release_id = seed(tmp_path)
+    media_file = tmp_path / "Nocturne.S01E01.mkv"
+    media_file.write_bytes(b"0" * 1024)
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE media_items SET kind=CHAR(109,111,118,105,101), key=CHAR(109,111,118,105,101,58,116,109,100,98,58,49) WHERE tmdb=1")
+    conn.execute(
+        "INSERT INTO library_files(kind, tmdb, season, episode, path, size_bytes, source) "
+        "VALUES(CHAR(109,111,118,105,101), 1, 0, 0, ?, ?, CHAR(114,97,100,97,114,114))",
+        (str(media_file), 1024),
+    )
+    conn.commit()
+    conn.close()
+
+    info = build_media_info(str(db), "movie:tmdb:1", release_id=None)
+    assert info is not None
+    assert info["local_path"] == str(media_file)
+    assert info["source_kind"] == "library"
+
+
+def test_media_info_exposes_local_path_only_when_torrent_is_complete(tmp_path):
+    db, asset_id, release_id = seed(tmp_path)
+    partial_file = tmp_path / "partial.mkv"
+    partial_file.write_bytes(b"0" * 1024)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO torrents(info_hash, category, state, progress, save_path) "
+        "VALUES(?, ?, ?, 0.25, ?)",
+        ("hash_dl", "ondemand", "downloading", str(tmp_path)),
+    )
+    tid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(
+        "INSERT INTO torrent_files(torrent_id, asset_id, release_id, file_index, rel_path, local_path, size_bytes, state) "
+        "VALUES(?, ?, ?, 0, ?, ?, 1024, ?)",
+        (tid, asset_id, release_id, "partial.mkv", str(partial_file), "downloading"),
+    )
+    conn.commit()
+    conn.close()
+
+    downloading_info = build_media_info(str(db), "series:tmdb:1:1", release_id=release_id)
+    assert downloading_info is not None
+    assert "local_path" not in downloading_info
+
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "UPDATE torrent_files SET state=? WHERE release_id=?",
+        ("seeding", release_id),
+    )
+    conn.commit()
+    conn.close()
+
+    seeding_info = build_media_info(str(db), "series:tmdb:1:1", release_id=release_id)
+    assert seeding_info is not None
+    assert seeding_info["local_path"] == str(partial_file)
+    assert seeding_info["source_kind"] == "local_seed"
+
+    partial_file.unlink()
+    missing_info = build_media_info(str(db), "series:tmdb:1:1", release_id=release_id)
+    assert missing_info is not None
+    assert "local_path" not in missing_info
