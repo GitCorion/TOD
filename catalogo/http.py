@@ -721,7 +721,12 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 return self._json(
                     404, {"error": "sin_estado", "key": key}, head=head
                 )
-            status = self._local_ready_status(key, status)
+            # El rescate local sólo aplica a la consulta sin release: si el
+            # cliente pidió una versión concreta, hay que conservar su estado
+            # real (por ejemplo UNAVAILABLE / stream_bad_swarm en cooldown)
+            # para que el plugin pueda anunciarlo y ofrecer alternativas.
+            if release_id is None:
+                status = self._local_ready_status(key, status)
             return self._json(200, status, head=head)
 
         if parsed.path == "/media-info":

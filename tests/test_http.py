@@ -1213,3 +1213,62 @@ def test_play_torrent_triggers_async_source_refresh_and_skips_local(tmp_path, mo
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_status_explicit_release_keeps_cooldown_state(tmp_path):
+    """Un release en cooldown debe anunciarse aunque exista fichero local."""
+    db, _content = build_db(tmp_path)
+    conn = sqlite3.connect(db)
+    asset_id = conn.execute(
+        "SELECT id FROM media_items WHERE key='movie:tmdb:1'"
+    ).fetchone()[0]
+    # Un release sin fichero local ni torrent: el cooldown sí debe bloquearlo.
+    conn.execute(
+        "INSERT INTO releases(asset_id,tracker,title,size_bytes,health) "
+        "VALUES(?,?,?,?,?)",
+        (asset_id, "TrackerEspanol2", "Remoto.mkv", 5000, "alive"),
+    )
+    release_id = conn.execute(
+        "SELECT id FROM releases WHERE asset_id=? ORDER BY id DESC LIMIT 1",
+        (asset_id,),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO stream_failures(release_id, asset_id, reason, until) "
+        "VALUES(?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 hour'))",
+        (release_id, asset_id, "stream_bad_swarm"),
+    )
+    conn.commit()
+    conn.close()
+
+    server = make_server("127.0.0.1", 0, db)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        def request(path):
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            conn.request("GET", path)
+            response = conn.getresponse()
+            body = response.read()
+            result = (response.status, json.loads(body))
+            conn.close()
+            return result
+
+        status, payload = request(
+            f"/status?key=movie%3Atmdb%3A1&release={release_id}"
+        )
+        assert status == 200
+        assert payload["state"] == "UNAVAILABLE"
+        assert payload["reason"] == "stream_bad_swarm"
+        assert payload["stream_ready"] is False
+        assert payload["release_id"] == release_id
+        assert "versions" in payload
+
+        # Sin release explícito, el rescate local sigue funcionando.
+        status, payload = request("/status?key=movie%3Atmdb%3A1")
+        assert status == 200
+        assert payload["stream_ready"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
