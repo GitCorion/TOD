@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, fmtDate, fmtRelative } from '../format.js';
+import { esc, fmtBytes, fmtDate, fmtRelative } from '../format.js';
 import { eventLabel } from '../labels.js';
 import { navigate } from '../router.js';
 import {
@@ -63,24 +63,27 @@ function sessionsHtml(data) {
   const rows = [
     ...sessions.map((session) => ({
       session: session.session_id, ip: session.remote, agent: session.client,
-      seen: session.last_activity, extra: session.item_name || '', kind: 'Jellyfin',
+      seen: session.last_activity, extra: session.item_name || '', kind: 'Jellyfin', result: '—',
     })),
     ...leases.map((lease) => ({
       session: lease.session_id, ip: lease.client_ip, agent: lease.user_agent,
-      seen: lease.last_seen, extra: '', kind: 'Reproductor',
+      seen: lease.last_seen, extra: '', kind: 'Reproductor', result: '—',
     })),
     ...(data.intents || []).map((intent) => ({
       session: `intención #${intent.id}`, ip: intent.client_ip, agent: intent.user_agent,
       seen: intent.created_at, extra: intent.source || '', kind: 'Intento',
+      result: intent.first_byte_at ? 'Vídeo servido'
+        : intent.ready_at ? 'Solo preparado' : 'Sin primer byte',
     })),
   ];
   return `<div class="table-wrap"><table class="table--stack">
-    <thead><tr><th>Tipo</th><th>Sesión</th><th>Origen</th><th>Agente</th><th>Visto</th></tr></thead>
+    <thead><tr><th>Tipo</th><th>Sesión</th><th>Origen</th><th>Agente</th><th>Resultado</th><th>Visto</th></tr></thead>
     <tbody>${rows.map((row) => `<tr>
       <td data-label="Tipo">${esc(row.kind)}</td>
       <td data-label="Sesión">${esc(row.session || '—')}${row.extra ? `<small class="tiny faint">${esc(row.extra)}</small>` : ''}</td>
       <td data-label="Origen">${esc(row.ip || '—')}</td>
       <td data-label="Agente">${esc(row.agent || '—')}</td>
+      <td data-label="Resultado">${esc(row.result || '—')}</td>
       <td data-label="Visto" class="nowrap">${esc(fmtRelative(row.seen))}</td>
     </tr>`).join('')}</tbody>
   </table></div>`;
@@ -89,6 +92,16 @@ function sessionsHtml(data) {
 function bodyHtml(data) {
   const status = data.status || {};
   const metrics = [['Resultado', outcomeLabel(data)], ...metricRows(status)];
+  if (data.playback_file) {
+    const file = data.playback_file;
+    metrics.splice(
+      1, 0,
+      ['Fichero', file.name || '—'],
+      ['Ruta', file.path || '—'],
+      ['Almacenamiento', file.storage || '—'],
+      ['Tamaño', fmtBytes(file.size_bytes)],
+    );
+  }
   const noDetection = data.jellyfin_detection === false;
   return `
     <div class="panel section" style="margin-top:0">
@@ -102,7 +115,8 @@ function bodyHtml(data) {
               ${sessionChip(data)}
               ${data.asset_id ? `<a class="btn btn-sm btn-ghost" href="#/title/${data.asset_id}">Abrir ficha</a>` : ''}
             </div>
-            ${noDetection ? `<div class="tiny faint" style="margin-top:4px">Sin datos de Jellyfin: no se puede confirmar qué se está reproduciendo ahora mismo.</div>` : ''}
+            ${noDetection ? `<div class="tiny faint" style="margin-top:4px">Sin datos de Jellyfin: la sesión se infiere de los leases activos.</div>` : ''}
+            ${data.playback_note ? `<div class="tiny faint" style="margin-top:4px">${esc(data.playback_note)}</div>` : ''}
           </div>
         </div>
       </div>

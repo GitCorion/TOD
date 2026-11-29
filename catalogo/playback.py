@@ -408,6 +408,13 @@ def _timeline(status: dict[str, Any], intents: list[dict[str, Any]]) -> dict[str
             (row for row in intents if str(row.get("id")) == str(intent_id)),
             None,
         )
+    from_history = False
+    if intent is None and intents:
+        # Sin sesión activa: analizar la última intención conocida tiene más
+        # valor que dejar todos los pasos en «sin alcanzar».
+        intent = intents[0]
+        intent_id = intent.get("id")
+        from_history = True
     steps = [
         {
             "label": "Petición de reproducción",
@@ -438,8 +445,9 @@ def _timeline(status: dict[str, Any], intents: list[dict[str, Any]]) -> dict[str
     return {
         "steps": steps,
         "intent_id": intent_id,
-        "prepare_ms": status.get("prepare_ms"),
-        "first_byte_ms": status.get("first_byte_ms"),
+        "from_history": from_history,
+        "prepare_ms": status.get("prepare_ms") if not from_history else intent.get("prepare_ms"),
+        "first_byte_ms": status.get("first_byte_ms") if not from_history else intent.get("first_byte_ms"),
     }
 
 
@@ -486,9 +494,15 @@ def detail_payload(
                 (key,),
             ).fetchall()
         ]
+        window_start = current - timedelta(hours=INTENT_WINDOW_HOURS)
+        recent_intents = [
+            intent for intent in intents
+            if (parsed := _parse_ts(intent.get("created_at"))) is not None
+            and parsed >= window_start
+        ]
         session_state = classify(
             leases,
-            intents,
+            recent_intents,
             in_jellyfin=key in frozenset(jellyfin_keys or ()),
             now=current,
         )
@@ -510,9 +524,36 @@ def detail_payload(
         ]
 
     status = _status_for(db_path, key, _SnapshotQbit(qbit) if qbit is not None else None)
+    playback_file = None
+    file_id = status.get("file_id")
+    if file_id:
+        with closing(connect(db_path)) as conn:
+            row = conn.execute(
+                "SELECT rel_path, local_path, library_path, size_bytes, state, "
+                "storage_location FROM torrent_files WHERE id = ?",
+                (int(file_id),),
+            ).fetchone()
+        if row is not None:
+            playback_file = {
+                "path": row["local_path"] or row["library_path"],
+                "name": row["rel_path"],
+                "size_bytes": row["size_bytes"],
+                "state": row["state"],
+                "storage": row["storage_location"],
+            }
+    note = None
+    if session_state["activity"] == "playing" and status.get("source") in (
+        "library", "local_seed"
+    ) and not any(intent.get("first_byte_at") for intent in intents):
+        note = (
+            "Jellyfin abre el fichero directamente: TOD confirma la sesión por "
+            "actividad, sin métricas de preparación ni primer byte."
+        )
     return {
         **identity,
         **session_state,
+        "playback_file": playback_file,
+        "playback_note": note,
         "status": status,
         "timeline": _timeline(status, intents),
         "leases": leases,

@@ -33,6 +33,8 @@ export function sourceLabel(value) {
 }
 
 const OUTCOME_LABELS = {
+  playing: ['Reproduciendo', 'ok'],
+  preparing: ['En preparación', 'info'],
   played: ['Vídeo servido', 'ok'],
   prepared: ['Solo preparado', 'info'],
   failed: ['No llegó a reproducirse', 'warn'],
@@ -134,7 +136,10 @@ export function timelineHtml(timeline) {
       <span class="tiny faint nowrap" title="${esc(fmtDate(step.at))}">${reached ? esc(fmtRelative(step.at)) : '—'}</span>
     </li>`;
   }).join('');
-  return `<ol class="playback-steps">${items}</ol>`;
+  const header = timeline?.from_history
+    ? '<div class="tiny faint" style="margin-bottom:6px">Última intención registrada; esta sesión no pasó por TOD.</div>'
+    : '';
+  return `${header}<ol class="playback-steps">${items}</ol>`;
 }
 
 export function logRows(items) {
