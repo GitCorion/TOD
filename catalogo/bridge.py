@@ -3,12 +3,16 @@
 Cuando TOD descarga algo bajo demanda, lo registra en el *arr correspondiente
 para que no vuelva a bajarlo:
 
+- si el *arr ya tiene una descarga en cola para el título, se salta: el
+  *arr la importará y aplicará su categoría posterior;
 - si el título no existe, lo añade sin lanzar búsqueda;
 - coloca el fichero en la carpeta del *arr (hardlink si se puede);
-- fuerza un reescaneo;
-- cancela la entrada de cola duplicada.
+- fuerza un reescaneo.
 
-El catálogo conserva su copia y sigue sembrando según su política.
+El catálogo conserva su copia y sigue sembrando según su política. Nunca se
+borra la entrada de cola del *arr: TOD reconoce esas descargas como fuente y
+las adopta al reproducir, pero la importación y la categoría siguen siendo
+responsabilidad del *arr.
 """
 
 from __future__ import annotations
@@ -90,38 +94,40 @@ def _mapped_profile(
     return _first_profile(arr_client.quality_profiles())
 
 
-def _cancel_queue(client, *, movie_id: int | None = None,
-                  episode_id: int | None = None) -> int:
-    if movie_id is None and episode_id is None:
-        return 0
+def _queued_ids(client, kind: str) -> tuple[set[int], bool]:
+    """IDs con descarga activa en la cola del *arr.
+
+    Devuelve `(ids, ok)`. `ok` distingue una cola vacía de un fallo de la
+    API: si no se pudo consultar, el puente no puede saber si el *arr ya
+    está importando el título y sigue adelante como antes.
+    """
+    check = getattr(client, "queue", None)
+    if not callable(check):
+        return set(), False
     try:
-        data = client.queue()
-        records = data.get("records") or [] if isinstance(data, dict) else []
+        data = check()
     except Exception:
-        return 0
-    removed = 0
-    for record in records:
-        try:
-            if movie_id is not None:
-                match = int(record.get("movieId") or 0) == int(movie_id)
-            else:
-                match = int(record.get("episodeId") or 0) == int(
-                    episode_id or 0
-                )
-            if not match:
-                continue
-            # Nunca se borra la descarga del cliente: el *arr puede tener
-            # otro release en curso y, si comparte hash, se llevaría por
-            # delante la de TOD. El rescan del *arr cierra su propia cola.
-            client.delete_queue_item(
-                int(record["id"]),
-                remove_from_client=False,
-                blocklist=False,
-            )
-            removed += 1
-        except Exception:
+        return set(), False
+    records = data.get("records") if isinstance(data, dict) else data
+    ids: set[int] = set()
+    for record in records or []:
+        if not isinstance(record, dict):
             continue
-    return removed
+        values = []
+        if kind == "radarr":
+            values.append(record.get("movieId"))
+        else:
+            values.append(record.get("episodeId"))
+            episode_ids = record.get("episodeIds")
+            if isinstance(episode_ids, (list, tuple)):
+                values.extend(episode_ids)
+        for value in values:
+            try:
+                if value:
+                    ids.add(int(value))
+            except (TypeError, ValueError):
+                continue
+    return ids, True
 
 
 def bridge_downloads(
@@ -190,6 +196,12 @@ def bridge_downloads(
             }
         except Exception:
             sonarr_by_tmdb = None
+    radarr_queue, radarr_queue_ok = (
+        _queued_ids(radarr, "radarr") if radarr is not None else (set(), False)
+    )
+    sonarr_queue, sonarr_queue_ok = (
+        _queued_ids(sonarr, "sonarr") if sonarr is not None else (set(), False)
+    )
 
     def movie_defaults(tod_profile_id: int | None = None) -> tuple[str | None, int | None]:
         nonlocal radarr_root, radarr_profile
@@ -300,6 +312,21 @@ def bridge_downloads(
                         {"key": asset["key"], "reason": "ya_en_radarr"}
                     )
                     continue
+                # Si Radarr ya está descargando/importando el título, se
+                # deja que termine: su importación aplicará la categoría
+                # posterior. TOD seguirá reconociendo el torrent como
+                # fuente para reproducirlo bajo demanda.
+                queued, queued_ok = (
+                    _queued_ids(radarr, "radarr")
+                    if added
+                    else (radarr_queue, radarr_queue_ok)
+                )
+                movie_id = movie.get("id")
+                if queued_ok and movie_id and int(movie_id) in queued:
+                    report["skipped"].append(
+                        {"key": asset["key"], "reason": "en_cola_de_radarr"}
+                    )
+                    continue
                 movie_path = str(movie.get("path") or "").strip()
                 if not movie_path:
                     report["skipped"].append(
@@ -326,13 +353,11 @@ def bridge_downloads(
                     continue
                 action = _place(source, destination)
                 radarr.rescan_movie(int(movie["id"]))
-                removed = _cancel_queue(radarr, movie_id=int(movie["id"]))
                 report["bridged"].append(
                     {
                         "key": asset["key"],
                         "to": str(destination),
                         "action": "added" if added else action,
-                        "queue_removed": removed,
                     }
                 )
                 count_bridge()
@@ -398,6 +423,17 @@ def bridge_downloads(
                     {"key": asset["key"], "reason": "ya_en_sonarr"}
                 )
                 continue
+            queued, queued_ok = (
+                _queued_ids(sonarr, "sonarr")
+                if added
+                else (sonarr_queue, sonarr_queue_ok)
+            )
+            episode_id = episode.get("id")
+            if queued_ok and episode_id and int(episode_id) in queued:
+                report["skipped"].append(
+                    {"key": asset["key"], "reason": "en_cola_de_sonarr"}
+                )
+                continue
             series_path = str(series.get("path") or "").strip()
             if not series_path:
                 report["skipped"].append(
@@ -433,15 +469,11 @@ def bridge_downloads(
             action = _place(source, destination)
             # Se reescanea al final, cuando el pack ya está copiado entero.
             rescanned.add(int(series["id"]))
-            removed = _cancel_queue(
-                sonarr, episode_id=episode.get("id")
-            )
             report["bridged"].append(
                 {
                     "key": asset["key"],
                     "to": str(destination),
                     "action": "added" if added else action,
-                    "queue_removed": removed,
                 }
             )
             count_bridge()

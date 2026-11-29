@@ -11,6 +11,7 @@ class FakeRadarr:
     def __init__(self, movie):
         self.movie = movie
         self.rescanned = []
+        self.deleted = []
 
     def movie_by_tmdb(self, tmdb):
         return self.movie
@@ -18,12 +19,19 @@ class FakeRadarr:
     def rescan_movie(self, movie_id):
         self.rescanned.append(movie_id)
 
+    def queue(self):
+        return {"records": []}
+
+    def delete_queue_item(self, queue_id, **_kwargs):
+        self.deleted.append(queue_id)
+
 
 class FakeSonarr:
     def __init__(self, series, episode):
         self.series = series
         self.episode_row = episode
         self.rescanned = []
+        self.deleted = []
 
     def series_by_tmdb(self, tmdb):
         return self.series
@@ -33,6 +41,12 @@ class FakeSonarr:
 
     def rescan_series(self, series_id):
         self.rescanned.append(series_id)
+
+    def queue(self):
+        return {"records": []}
+
+    def delete_queue_item(self, queue_id, **_kwargs):
+        self.deleted.append(queue_id)
 
 
 def seed(tmp_path, *, kind="movie"):
@@ -98,6 +112,7 @@ def test_bridge_copies_movie_and_rescans(tmp_path):
     assert destination.is_file()
     assert destination.read_bytes() == b"video"
     assert radarr.rescanned == [7]
+    assert radarr.deleted == []
 
 
 class FakeRadarrAdd:
@@ -138,18 +153,21 @@ class FakeRadarrAdd:
         self.deleted.append(queue_id)
 
 
-def test_bridge_adds_missing_movie_and_clears_queue(tmp_path):
+def test_bridge_skips_movie_already_queued_in_radarr(tmp_path):
     db, _source = seed(tmp_path, kind="movie")
     radarr = FakeRadarrAdd(tmp_path / "radarr")
     report = bridge_downloads(db, radarr, None, limit=5, dry_run=False)
-    assert report["bridged"], report
+    # Radarr ya está gestionando esa película: TOD no puentea ni toca su
+    # cola, para que Radarr la importe y le aplique la categoría posterior.
+    assert report["bridged"] == []
+    assert report["skipped"][0]["reason"] == "en_cola_de_radarr"
     assert radarr.added["tmdb"] == 1
     assert radarr.added["monitored"] is False
     destination = (
         tmp_path / "radarr" / "Test Movie (2020)" / "Test Movie (2020).mkv"
     )
-    assert destination.read_bytes() == b"video"
-    assert radarr.deleted == [11]
+    assert not destination.exists()
+    assert radarr.deleted == []
 
 
 def test_bridge_skips_if_already_in_radarr(tmp_path):
@@ -192,6 +210,45 @@ def test_bridge_copies_episode_and_rescans_series(tmp_path):
     )
     assert destination.is_file()
     assert sonarr.rescanned == [9]
+    assert sonarr.deleted == []
+
+
+class FakeSonarrQueued(FakeSonarr):
+    def __init__(self, series, episode, episode_id):
+        super().__init__(series, episode)
+        self.episode_id = episode_id
+
+    def queue(self):
+        return {"records": [{"id": 55, "episodeId": self.episode_id}]}
+
+
+def test_bridge_skips_episode_already_queued_in_sonarr(tmp_path):
+    db, _source = seed(tmp_path, kind="series")
+    sonarr = FakeSonarrQueued(
+        {
+            "id": 9,
+            "title": "Serie",
+            "path": str(tmp_path / "sonarr" / "Serie"),
+        },
+        {
+            "id": 31,
+            "seasonNumber": 1,
+            "episodeNumber": 3,
+            "title": "Piloto",
+            "hasFile": False,
+        },
+        episode_id=31,
+    )
+    report = bridge_downloads(db, None, sonarr, limit=5, dry_run=False)
+    assert report["bridged"] == []
+    assert report["skipped"][0]["reason"] == "en_cola_de_sonarr"
+    destination = (
+        tmp_path / "sonarr" / "Serie" / "Season 1"
+        / "Serie - S01E03 - Piloto.mkv"
+    )
+    assert not destination.exists()
+    assert sonarr.rescanned == []
+    assert sonarr.deleted == []
 
 
 class RadarrByTmdb:
@@ -204,6 +261,9 @@ class RadarrByTmdb:
 
     def rescan_movie(self, movie_id):
         self.rescanned.append(movie_id)
+
+    def queue(self):
+        return {"records": []}
 
 
 def test_bridge_skips_existing_and_bridges_next_with_limit(tmp_path):
@@ -305,6 +365,9 @@ class FakeSonarrPack:
             self.rescan_files.append(
                 len(list(Path(self.destination).glob("*.mkv")))
             )
+
+    def queue(self):
+        return {"records": []}
 
 
 def test_bridge_copies_every_file_of_a_pack_in_one_run(tmp_path):
