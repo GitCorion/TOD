@@ -34,7 +34,7 @@ ANALYZE_DURATION = "2M"
 MIN_PROBE_BYTES = 2 * 1024 * 1024
 CACHE_MAX = 512
 
-_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
+_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 
 
 def _ffprobe() -> str | None:
@@ -458,9 +458,11 @@ def build_media_info(
                 file_size = path.stat().st_size
             except OSError:
                 file_size = None
-        cache_key = None
+        cache_key: tuple[Any, ...] | None = None
         if release_id is not None and file_index is not None:
-            cache_key = (int(release_id), int(file_index))
+            cache_key = ("release", int(release_id), int(file_index))
+        elif path is not None and file_size:
+            cache_key = ("path", str(path), int(file_size))
         if cache_key is not None and cache_key in _CACHE:
             cached = dict(_CACHE[cache_key])
             cached["key"] = key

@@ -196,3 +196,42 @@ def test_media_info_exposes_local_path_only_when_torrent_is_complete(tmp_path):
     missing_info = build_media_info(str(db), "series:tmdb:1:1", release_id=release_id)
     assert missing_info is not None
     assert "local_path" not in missing_info
+
+
+def test_media_info_caches_ffprobe_by_path_when_release_missing(tmp_path, monkeypatch):
+    from catalogo import media_info
+
+    media_info._CACHE.clear()
+    db, _asset_id, _release_id = seed(tmp_path)
+    media_file = tmp_path / "Nocturne.S01E01.mkv"
+    media_file.write_bytes(b"0" * (2 * 1024 * 1024))
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE media_items SET kind=CHAR(109,111,118,105,101), key=CHAR(109,111,118,105,101,58,116,109,100,98,58,49) WHERE tmdb=1")
+    conn.execute(
+        "INSERT INTO library_files(kind, tmdb, season, episode, path, size_bytes, source) "
+        "VALUES(CHAR(109,111,118,105,101), 1, 0, 0, ?, ?, CHAR(114,97,100,97,114,114))",
+        (str(media_file), 2 * 1024 * 1024),
+    )
+    conn.commit()
+    conn.close()
+
+    calls = 0
+    def fake_probe(path, size):
+        nonlocal calls
+        calls += 1
+        return {
+            "source": "ffprobe",
+            "container": "matroska,webm",
+            "duration_seconds": 3000.0,
+            "size_bytes": size,
+            "video": {"index": 0, "codec": "h264", "width": 1920, "height": 1080},
+            "audio": [{"index": 1, "codec": "eac3", "channels": 6, "language": "spa", "title": None}],
+            "subtitles": [],
+        }
+
+    monkeypatch.setattr(media_info, "probe_file", fake_probe)
+    first = build_media_info(str(db), "movie:tmdb:1", release_id=None)
+    second = build_media_info(str(db), "movie:tmdb:1", release_id=None)
+    assert first is not None and second is not None
+    assert calls == 1
+    assert second["local_path"] == str(media_file)
