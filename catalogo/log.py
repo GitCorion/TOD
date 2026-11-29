@@ -65,20 +65,31 @@ def recent_logs(
     limit: int = 200,
     level: str = "",
     q: str = "",
+    any_q: list[str] | tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
-    """Devuelve los últimos registros en orden cronológico inverso."""
+    """Devuelve los últimos registros en orden cronológico inverso.
+
+    `any_q` permite filtrar por varias pistas a la vez (clave, hash y release
+    de una reproducción) sin imponer que aparezcan todas en la misma línea.
+    """
     with _LOG_LOCK:
         items = list(_LOG_BUFFER)
     lvl = (level or "").strip().upper()
+    needles = [str(value).strip().lower() for value in (any_q or ()) if str(value).strip()]
     needle = (q or "").strip().lower()
+    if needle:
+        needles.append(needle)
     if lvl:
         items = [entry for entry in items if entry["level"] == lvl]
-    if needle:
+    if needles:
         items = [
             entry
             for entry in items
-            if needle in entry["message"].lower()
-            or needle in entry["logger"].lower()
+            if any(
+                value in entry["message"].lower()
+                or value in entry["logger"].lower()
+                for value in needles
+            )
         ]
     items.reverse()
     return items[: max(1, min(int(limit or 200), 500))]

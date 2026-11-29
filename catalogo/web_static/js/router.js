@@ -7,6 +7,7 @@ import { renderEvents } from './views/events.js';
 import { renderHistory } from './views/history.js';
 import { renderCatalog } from './views/catalog.js';
 import { renderMonitor } from './views/monitor.js';
+import { renderPlayback } from './views/playback.js';
 import { renderCollection } from './views/collection.js';
 import { renderSeries } from './views/series.js';
 import { renderTitle } from './views/title.js';
@@ -26,6 +27,7 @@ const ROUTES = {
   calendar: { title: 'Calendario', render: renderCalendar },
   catalog: { title: 'Biblioteca', render: renderCatalog },
   monitor: { title: 'Buscados', render: renderMonitor },
+  playback: { title: 'Reproducción', render: renderPlayback },
   collection: { title: 'Saga', render: renderCollection },
   series: { title: 'Serie', render: renderSeries },
   title: { title: 'Ficha', render: renderTitle },

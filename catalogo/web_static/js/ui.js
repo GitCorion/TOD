@@ -235,6 +235,7 @@ export function showResult(title, data, isError = false) {
 
 const PRIMARY_ROUTE = {
   setup: null,
+  playback: 'dashboard',
   dashboard: 'dashboard',
   movies: 'movies',
   shows: 'shows',

@@ -1,9 +1,93 @@
 import { api } from '../api.js';
 import { attentionCard, paintAttention } from '../attention.js';
-import { esc, fmtBytes, fmtInt, fmtRelative } from '../format.js';
+import { esc, fmtBytes, fmtInt, fmtRelative, fmtSpeed } from '../format.js';
 import { jobLabel, jobState } from '../labels.js';
+import { activityChip, playbackChip, progressLine } from '../playback_ui.js';
 import { state } from '../store.js';
-import { $, barPercent, empty, icon, poster, setHeader } from '../ui.js';
+import { $, $$, barPercent, empty, icon, poster, setHeader, thumb } from '../ui.js';
+
+let playbackTimer = null;
+
+function stopPlaybackPolling() {
+  if (playbackTimer) {
+    clearInterval(playbackTimer);
+    playbackTimer = null;
+  }
+}
+
+async function refreshPlaybackPanel() {
+  const body = $('#playbackPanelBody');
+  if (!body || document.hidden) return;
+  const open = $$('details[open]', body).map((node) => node.dataset.key);
+  try {
+    const data = await api('/api/playback/now?limit=4&recent=1');
+    const current = $('#playbackPanelBody');
+    if (!current) { stopPlaybackPolling(); return; }
+    current.innerHTML = playbackRows(data.items || []);
+    $$('details', current).forEach((node) => {
+      if (open.includes(node.dataset.key)) node.open = true;
+    });
+  } catch (_) { /* el resumen es secundario: no rompe la portada */ }
+}
+
+function startPlaybackPolling() {
+  stopPlaybackPolling();
+  playbackTimer = setInterval(() => {
+    if (!$('#playbackPanelBody')) { stopPlaybackPolling(); return; }
+    refreshPlaybackPanel();
+  }, 5000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshPlaybackPanel();
+});
+
+function playbackRows(items) {
+  if (!items.length) {
+    return empty(
+      'Nada en reproducción ahora mismo',
+      'Aparecerá aquí cuando Jellyfin abra un .strm del catálogo. Los intentos recientes también se muestran para depurar.',
+      '<a class="btn btn-sm btn-ghost" href="#/playback">Abrir monitor de reproducción</a>',
+    );
+  }
+  return `<div class="playback-list">${items.map((item) => {
+    const st = item.status || {};
+    const meta = st.speed_bps ? fmtSpeed(st.speed_bps)
+      : item.activity === 'preparing' ? 'Preparando fuente'
+        : item.activity === 'recent' ? 'Último intento' : '—';
+    return `<details class="playback-row" data-key="${esc(item.key)}">
+      <summary>
+        ${thumb(item.poster_path, item.title)}
+        <div class="info">
+          <strong>${esc(item.title || item.key)}</strong>
+          <small>${esc(item.year || '—')} · ${esc(meta)} · ${esc(fmtRelative(item.since))}</small>
+        </div>
+        ${activityChip(item.activity)}
+        ${playbackChip(st)}
+        ${icon('chevron', 'sm')}
+      </summary>
+      <div class="playback-row-body">
+        ${progressLine(st)}
+        <div class="playback-row-metrics">
+          <span>${esc(st.source || '—')}</span>
+          <span>${st.buffer_bytes !== undefined && st.buffer_bytes !== null ? `${fmtBytes(st.buffer_bytes)} / ${fmtBytes(st.buffer_required)} buffer` : esc(st.waiting_reason || '—')}</span>
+          <span>${esc(st.tracker || '—')}</span>
+        </div>
+        <a class="btn btn-sm btn-ghost" href="#/playback?key=${encodeURIComponent(item.key)}">Ver detalle y registros ${icon('chevron', 'sm')}</a>
+      </div>
+    </details>`;
+  }).join('')}</div>`;
+}
+
+function playbackPanel(items) {
+  return `<section class="panel section" id="playbackPanel">
+    <div class="panel-head">
+      <h2>${icon('play', 'sm')} Reproduciendo ahora</h2>
+      <a class="right tiny faint" href="#/playback">Monitor de reproducción</a>
+    </div>
+    <div class="panel-body" id="playbackPanelBody">${playbackRows(items)}</div>
+  </section>`;
+}
 
 function withTimeout(promise, ms, fallback) {
   let timer = null;
@@ -19,7 +103,8 @@ function pctRatio(done, total) {
 }
 
 export async function renderDashboard({ signal }) {
-  const [data, attention, activity, jobsData, preview] = await Promise.all([
+  stopPlaybackPolling();
+  const [data, attention, activity, jobsData, preview, playback] = await Promise.all([
     withTimeout(
       api('/api/ondemand/overview', { signal }),
       6000,
@@ -31,6 +116,7 @@ export async function renderDashboard({ signal }) {
       : api('/api/activity', { signal }).catch(() => null),
     api('/api/jobs?limit=30', { signal }).catch(() => ({ items: [] })),
     api('/api/ondemand/recent?limit=12', { signal }).catch(() => ({ items: [] })),
+    api('/api/playback/now?limit=4&recent=1', { signal }).catch(() => ({ items: [] })),
   ]);
   state.attention = attention;
   paintAttention(attention);
@@ -108,6 +194,7 @@ export async function renderDashboard({ signal }) {
   $('#view').innerHTML = `
     <div class="section" style="margin-top:0">${attentionCard(attention, { compact: true })}</div>
     ${hasData ? '' : `<div class="notice section">No se pudo leer el resumen del servidor a tiempo. Los contadores se actualizarán al recargar.</div>`}
+    ${playbackPanel(playback?.items || [])}
 
     <form class="home-quick-add section" data-form="quick-search">
       ${icon('search')}
@@ -193,4 +280,5 @@ export async function renderDashboard({ signal }) {
       </div>
     </div>
   `;
+  startPlaybackPolling();
 }

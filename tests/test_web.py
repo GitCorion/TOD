@@ -275,6 +275,47 @@ def test_web_endpoints_local_and_csrf(tmp_path):
         server.app.runner.stop()
 
 
+def test_web_playback_endpoints(tmp_path):
+    db, _movie_id, _ = seed(tmp_path)
+    config = config_for(tmp_path, db)
+    from catalogo.web import make_server
+
+    conn = sqlite3.connect(db)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    conn.execute(
+        "INSERT INTO stream_leases(media_id, session_id, client_ip, user_agent, last_seen) "
+        "VALUES(?,?,?,?,?)",
+        ("movie:tmdb:1", "jellyfin:1", "10.0.0.2", "Jellyfin", stamp),
+    )
+    conn.commit()
+    conn.close()
+
+    server = make_server("127.0.0.1", 0, config)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        status, payload = _request(base, "/api/playback/now")
+        assert status == 200
+        assert payload["counts"]["playing"] == 1
+        assert payload["items"][0]["key"] == "movie:tmdb:1"
+
+        status, detail = _request(
+            base, "/api/playback/detail?key=movie%3Atmdb%3A1"
+        )
+        assert status == 200
+        assert detail["leases"][0]["session_id"] == "jellyfin:1"
+        assert detail["timeline"]["steps"]
+        assert isinstance(detail["logs"], list)
+
+        status, _missing = _request(base, "/api/playback/detail?key=nada")
+        assert status == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.app.runner.stop()
+
+
 def test_web_intake_reception_and_missing_tmdb(tmp_path):
     db, _movie_id, _ = seed(tmp_path)
     config = config_for(tmp_path, db)

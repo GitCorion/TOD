@@ -46,6 +46,7 @@ from . import (
     api_library,
     api_monitor,
     api_ondemand,
+    api_playback,
     api_preferences,
     api_releases,
     api_settings,
@@ -864,6 +865,20 @@ class Handler(PlaybackHandler):
 
         if parts and parts[0] == "jobs":
             result = api_jobs.handle(
+                app,
+                parts,
+                params,
+                body,
+                client_ip=self.client_address[0],
+                mutate=mutate,
+            )
+            if result is not None:
+                status_code, payload = result
+                return self._json(status_code, payload, head=head)
+            raise WebError(404, "no encontrado")
+
+        if parts and parts[0] == "playback":
+            result = api_playback.handle(
                 app,
                 parts,
                 params,

@@ -273,6 +273,7 @@ const DESTINATIONS = [
   { label: 'Calendario', href: '#/calendar', hint: 'Descargas' },
   { label: 'Tareas', href: '#/jobs', hint: 'Actividad' },
   { label: 'Eventos', href: '#/events', hint: 'Registros' },
+  { label: 'Reproducción', href: '#/playback', hint: 'Depuración' },
   { label: 'Registros', href: '#/logs', hint: 'Registros' },
   { label: 'Configuración', href: '#/settings', hint: 'Sistema' },
   { label: 'Estado del sistema', href: '#/system', hint: 'Sistema' },
@@ -1038,6 +1039,19 @@ document.addEventListener('click', async (event) => {
       return;
     }
     if (action === 'logs-refresh') {
+      await route({ preserveScroll: true });
+      return;
+    }
+    if (action === 'playback-logs-level') {
+      const q = $('#playbackLogsQuery')?.value.trim() || '';
+      navigate('playback', [], {
+        key: state.query.get('key') || '',
+        level: element.dataset.level || '',
+        q,
+      }, { replace: true });
+      return;
+    }
+    if (action === 'playback-logs-refresh') {
       await route({ preserveScroll: true });
       return;
     }

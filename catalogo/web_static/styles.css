@@ -1677,3 +1677,50 @@ html[data-theme="light"] .detail-backdrop-scrim {
   .home-quick-add { flex-wrap: wrap; }
   .home-quick-add .btn { width: 100%; }
 }
+
+/* Monitor de reproducción */
+.playback-list { display: grid; gap: 8px; }
+.playback-row {
+  border: 1px solid var(--rule); border-radius: var(--radius-lg);
+  background: var(--paper-soft); overflow: hidden;
+}
+.playback-row > summary {
+  display: flex; align-items: center; gap: 10px; min-height: 48px;
+  padding: 8px 10px; cursor: pointer; list-style: none;
+}
+.playback-row > summary::-webkit-details-marker { display: none; }
+.playback-row > summary:hover { background: var(--hover); }
+.playback-row > summary .info { min-width: 0; flex: 1 1 auto; }
+.playback-row > summary .info strong {
+  display: block; font-size: 13px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.playback-row[open] > summary { border-bottom: 1px solid var(--rule); }
+.playback-row-body { display: grid; gap: 8px; padding: 10px 12px 12px; }
+.playback-row-body > .btn { justify-self: start; }
+.playback-row-metrics {
+  display: flex; flex-wrap: wrap; gap: 4px 14px;
+  color: var(--graphite); font-size: 11.5px;
+}
+.playback-steps { list-style: none; margin: 0; padding: 0 0 10px; }
+.playback-step {
+  display: grid; grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: 8px; align-items: start; padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.playback-step:last-child { border-bottom: 0; }
+.playback-step-mark {
+  width: 8px; height: 8px; margin-top: 5px; border-radius: 50%;
+  border: 1px solid var(--rule-dark);
+}
+.playback-step.done .playback-step-mark { background: var(--green); border-color: var(--green); }
+.playback-step.pending .playback-step-mark { background: var(--amber); border-color: var(--amber); }
+.playback-step.idle { opacity: .55; }
+.playback-step .info strong { display: block; font-size: 12.5px; font-weight: 600; }
+.playback-step .info small { display: block; color: var(--faint); font-size: 11.5px; }
+@media (max-width: 680px) {
+  .playback-row > summary { flex-wrap: wrap; }
+  .playback-row > summary .status { font-size: 11px; }
+  .playback-step { grid-template-columns: 14px minmax(0, 1fr); }
+  .playback-step > .tiny { grid-column: 2; }
+}
