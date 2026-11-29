@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,21 @@ REMOTE_FUSE_TYPES = frozenset({
 })
 
 _CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+# El plugin pide /media-info en ráfaga para cada versión. Sin single-flight, seis
+# peticiones idénticas lanzan seis ffprobe a la vez y bloquean el arranque.
+_LOCKS_GUARD = threading.Lock()
+_PROBE_LOCKS: dict[tuple[Any, ...], threading.Lock] = {}
+
+
+def _probe_lock(cache_key: tuple[Any, ...] | None) -> threading.Lock | None:
+    if cache_key is None:
+        return None
+    with _LOCKS_GUARD:
+        lock = _PROBE_LOCKS.get(cache_key)
+        if lock is None:
+            lock = threading.Lock()
+            _PROBE_LOCKS[cache_key] = lock
+        return lock
 
 
 def _ffprobe() -> str | None:
@@ -494,36 +510,46 @@ def build_media_info(
             except OSError:
                 file_size = None
         cache_key: tuple[Any, ...] | None = None
-        if release_id is not None and file_index is not None:
-            cache_key = ("release", int(release_id), int(file_index))
-        elif path is not None and file_size:
+        # La ruta resuelta identifica los bytes reales: dos versiones que
+        # apuntan al mismo fichero comparten metadatos y no repeten ffprobe.
+        if path is not None and file_size:
             cache_key = ("path", str(path), int(file_size))
-        if cache_key is not None and cache_key in _CACHE:
-            cached = dict(_CACHE[cache_key])
-            cached["key"] = key
-            return _with_local_metadata(cached, resolution, local_path)
-        skip_probe = path is not None and _is_remote_fuse(path)
-        if (
-            not skip_probe
-            and path is not None
-            and file_size
-            and file_size >= MIN_PROBE_BYTES
-        ):
-            info = probe_file(path, file_size)
-            if info is not None and info.get("video") is not None:
-                info["key"] = key
-                info["asset_id"] = int(asset["id"])
-                info["release_id"] = release_id
-                if not info.get("duration_seconds"):
-                    info["duration_seconds"] = (
-                        _as_float(asset["runtime_seconds"])
-                        or _default_runtime(asset)
-                    )
-                if cache_key is not None:
-                    _CACHE[cache_key] = dict(info)
-                    if len(_CACHE) > CACHE_MAX:
-                        _CACHE.pop(next(iter(_CACHE)))
-                return _with_local_metadata(info, resolution, local_path)
+        elif release_id is not None and file_index is not None:
+            cache_key = ("release", int(release_id), int(file_index))
+        lock = _probe_lock(cache_key)
+        if lock is not None:
+            lock.acquire()
+        try:
+            if cache_key is not None and cache_key in _CACHE:
+                cached = dict(_CACHE[cache_key])
+                cached["key"] = key
+                cached["release_id"] = release_id
+                return _with_local_metadata(cached, resolution, local_path)
+            skip_probe = path is not None and _is_remote_fuse(path)
+            if (
+                not skip_probe
+                and path is not None
+                and file_size
+                and file_size >= MIN_PROBE_BYTES
+            ):
+                info = probe_file(path, file_size)
+                if info is not None and info.get("video") is not None:
+                    info["key"] = key
+                    info["asset_id"] = int(asset["id"])
+                    info["release_id"] = release_id
+                    if not info.get("duration_seconds"):
+                        info["duration_seconds"] = (
+                            _as_float(asset["runtime_seconds"])
+                            or _default_runtime(asset)
+                        )
+                    if cache_key is not None:
+                        _CACHE[cache_key] = dict(info)
+                        if len(_CACHE) > CACHE_MAX:
+                            _CACHE.pop(next(iter(_CACHE)))
+                    return _with_local_metadata(info, resolution, local_path)
+        finally:
+            if lock is not None:
+                lock.release()
         fallback = _release_fallback(
             asset,
             release,

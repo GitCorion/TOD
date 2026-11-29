@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -104,6 +106,105 @@ def wait_for_file(
     raise StreamTimeout(f"fichero no creado: {rel_path}")
 
 
+# Un mismo torrent recibe varias peticiones Range (ffmpeg sondea el final y
+# luego lee desde el principio, Jellyfin usa media-info paralelo). Compartir
+# el array de piezas entre peticiones evita un viaje completo a qBittorrent
+# por cada una. La referencia débil evita reutilizar la caché de un cliente
+# ya descartado.
+_SHARED_PIECES: dict[
+    tuple[int, str], tuple[float, Any, list[int]]
+] = {}
+_SHARED_PIECES_TTL = 1.0
+_SHARED_PIECES_LOCK = threading.Lock()
+
+
+def _shared_piece_states(qbit: QbitRead, info_hash: str) -> list[int]:
+    key = (id(qbit), str(info_hash).lower())
+    now = time.monotonic()
+    with _SHARED_PIECES_LOCK:
+        cached = _SHARED_PIECES.get(key)
+        if (
+            cached is not None
+            and cached[1]() is qbit
+            and now - cached[0] < _SHARED_PIECES_TTL
+        ):
+            return cached[2]
+    states = qbit.piece_states(info_hash)
+    with _SHARED_PIECES_LOCK:
+        if len(_SHARED_PIECES) > 512:
+            for old_key, value in list(_SHARED_PIECES.items()):
+                if now - value[0] > 30 or value[1]() is None:
+                    _SHARED_PIECES.pop(old_key, None)
+        _SHARED_PIECES[key] = (now, weakref.ref(qbit), states)
+    return states
+
+
+def _piece_range(first_byte: int, length: int, piece_size: int) -> tuple[int, int]:
+    if piece_size <= 0:
+        piece_size = 512 * 1024
+    start_piece = max(0, int(first_byte) // piece_size)
+    end_piece = max(
+        start_piece,
+        (int(first_byte) + max(1, int(length)) - 1) // piece_size,
+    )
+    return start_piece, end_piece
+
+
+class PieceStateCache:
+    """Estado de piezas cacheado durante una reproducción.
+
+    `piece_states` devuelve un array con todas las piezas del torrent (miles
+    en un remux 4K) y cada llamada cuesta decenas de milisegundos. Preguntar
+    por cada bloque de 256 KB Ahogaba a qBittorrent y al reproductor aunque
+    el fichero ya estuviera descargado. Una pieza lista no vuelve a estar
+    pendiente, así que basta refrescar mientras se espera el frente de
+    descarga.
+    """
+
+    def __init__(
+        self, qbit: QbitRead, info_hash: str, *, refresh_interval: float = 0.5
+    ):
+        self.qbit = qbit
+        self.info_hash = info_hash
+        self.refresh_interval = refresh_interval
+        self.states: list[int] = []
+        self.updated_at = 0.0
+
+    def refresh(self) -> list[int]:
+        self.states = _shared_piece_states(self.qbit, self.info_hash)
+        self.updated_at = time.monotonic()
+        return self.states
+
+    def ready(self, first_byte: int, length: int, piece_size: int) -> bool:
+        start_piece, end_piece = _piece_range(first_byte, length, piece_size)
+        if len(self.states) <= end_piece:
+            return False
+        return all(
+            self.states[piece] == PIECE_READY
+            for piece in range(start_piece, end_piece + 1)
+        )
+
+    def wait(
+        self,
+        first_byte: int,
+        length: int,
+        piece_size: int,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.ready(first_byte, length, piece_size):
+                return True
+            now = time.monotonic()
+            if not self.states or now - self.updated_at >= self.refresh_interval:
+                self.refresh()
+                if self.ready(first_byte, length, piece_size):
+                    return True
+            time.sleep(min(0.5, max(0.0, deadline - time.time())))
+        return self.ready(first_byte, length, piece_size)
+
+
 def wait_pieces(
     qbit: QbitRead,
     info_hash: str,
@@ -113,23 +214,9 @@ def wait_pieces(
     *,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> bool:
-    if piece_size <= 0:
-        piece_size = 512 * 1024
-    start_piece = max(0, int(first_byte) // piece_size)
-    end_piece = max(
-        start_piece,
-        (int(first_byte) + max(1, int(length)) - 1) // piece_size,
-    )
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        states = qbit.piece_states(info_hash)
-        if len(states) > end_piece and all(
-            states[piece] == PIECE_READY
-            for piece in range(start_piece, end_piece + 1)
-        ):
-            return True
-        time.sleep(0.5)
-    return False
+    cache = PieceStateCache(qbit, info_hash)
+    cache.refresh()
+    return cache.wait(first_byte, length, piece_size, timeout=timeout)
 
 
 def stream_torrent_file(
@@ -165,7 +252,8 @@ def stream_torrent_file(
     path = wait_for_file(rel_path, roots, timeout=timeout)
 
     initial = min(buffer_bytes, length)
-    states = qbit.piece_states(info_hash)
+    cache = PieceStateCache(qbit, info_hash)
+    states = cache.refresh()
     start_piece = max(0, int(offset + start) // piece_size)
     end_piece = max(
         start_piece,
@@ -204,8 +292,8 @@ def stream_torrent_file(
         and start >= size - 8 * 1024 * 1024
     )
     wait_timeout = min(timeout, 4.0) if is_speculative_eof else timeout
-    if not wait_pieces(
-        qbit, info_hash, offset + start, initial, piece_size, timeout=wait_timeout
+    if not cache.wait(
+        offset + start, initial, piece_size, timeout=wait_timeout
     ):
         print(
             f"stream_wait hash={info_hash[:12]} start={start} "
@@ -259,12 +347,12 @@ def stream_torrent_file(
     with path.open("rb") as fh:
         pos = start
         while pos <= end:
-            bytes_into_piece = (offset + pos) % piece_size
-            bytes_left_in_piece = piece_size - bytes_into_piece
-            chunk = min(CHUNK, bytes_left_in_piece, end - pos + 1)
-            if not wait_pieces(
-                qbit, info_hash, offset + pos, chunk, piece_size,
-                timeout=chunk_timeout,
+            # Sin consulta por pieza: la caché solo se refresca al llegar al
+            # frente de descarga. Bloques de 1 MB aunque las piezas sean más
+            # pequeñas; `cache.wait` cubre todas las piezas del bloque.
+            chunk = min(CHUNK, end - pos + 1)
+            if not cache.wait(
+                offset + pos, chunk, piece_size, timeout=chunk_timeout,
             ):
                 # Ya se enviaron headers: cortamos para no mentir.
                 break

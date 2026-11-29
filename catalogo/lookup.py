@@ -84,7 +84,10 @@ def lookup_strm(
     status = asset_status(
         db_path, key, release_id=release_id, qbit=qbit
     )
-    if status is not None and resolver is not None:
+    # Igual que /status: si el .strm fija una versión, se muestra el estado
+    # real de ESA fuente. El rescate local solo aplica al acceso principal;
+    # si no, el overlay ve "ready" con otra versión y no vuelve a preparar.
+    if status is not None and resolver is not None and release_id is None:
         status = local_ready_status(resolver, key, status)
     query: dict[str, Any] = {"key": key}
     if release_id is not None:

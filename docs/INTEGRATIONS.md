@@ -116,6 +116,25 @@ El `.strm` principal es multiversión (sin `release`) y cada variante lleva
 `&release=<id>`. Abrir una variante es una selección manual: TOD respeta ese
 release mientras sea reproducible, aunque haya otra fuente recomendada.
 
+### Capacidades del dispositivo
+
+Medusa envía `device=<JSON urlencoded>` en `/status` y `/prepare` (además de
+`max_width`/`supports_4k`/`supports_dv` por compatibilidad):
+
+```json
+{"max_width":1920,"video_codecs":["h264"],"supports_4k":false,
+ "supports_dv":false,"supports_hdr10":false,"audio_codecs":["aac","eac3"],
+ "audio_passthrough":"off","preferred_audio":["castellano"],
+ "max_bitrate_bps":120000000}
+```
+
+TOD puntúa cada versión (`versions[].match_score`) y devuelve `selection` con
+`matched_release_id`, `reason` (`device_match`/`manual`) y el desglose por
+release. La recomendación por dispositivo se aplica al `.strm` principal; un
+`release` explícito o un `.strm` de versión siempre gana (`reason=manual`).
+Si la versión elegida no es reproducible, `/prepare` responde 503 con las
+alternativas en vez de sustituirla por otra en silencio.
+
 El plugin es de servidor: el cliente sigue hablando solo con Jellyfin. TOD
 no se expone; el `.strm` apunta a `127.0.0.1` y Jellyfin lo proxya. Para
 amigos fuera de la red se comparten cuentas de Jellyfin (con TLS o reverse

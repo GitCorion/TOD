@@ -416,9 +416,42 @@ class StreamGuard:
             return str(Path(save_path) / rel_path)
         return None
 
+    def _pinned_release_id(self, key: str, current: datetime) -> int | None:
+        """Release elegido a mano (lease reciente o intención activa)."""
+        threshold = (
+            current - timedelta(minutes=LEASE_WINDOW_MINUTES)
+        ).isoformat()
+        with closing(connect(self.db_path)) as conn:
+            row = conn.execute(
+                """
+                SELECT release_id FROM stream_leases
+                WHERE media_id = ? AND release_id IS NOT NULL
+                  AND last_seen >= ?
+                ORDER BY last_seen DESC LIMIT 1
+                """,
+                (key, threshold),
+            ).fetchone()
+            if row is not None:
+                return int(row["release_id"])
+            row = conn.execute(
+                """
+                SELECT release_id FROM play_intents
+                WHERE media_id = ? AND release_id IS NOT NULL
+                  AND consumed_at IS NULL AND expires_at >= ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (key, current.isoformat()),
+            ).fetchone()
+        return int(row["release_id"]) if row is not None else None
+
     def _check_key(self, key: str, current: datetime, report: dict) -> None:
         resolver = Resolver(self.db_path)
-        resolution = resolver.resolve(key)
+        pinned = self._pinned_release_id(key, current)
+        resolution = (
+            resolver.resolve_release(key, pinned)
+            if pinned is not None
+            else resolver.resolve(key)
+        )
         if resolution.source != "torrent":
             self._clear(key)
             return

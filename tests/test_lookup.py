@@ -54,14 +54,15 @@ def test_lookup_strm_returns_catalog_status(tmp_path):
     assert result["status"]["state"] == "COLD"
 
 
-def test_lookup_applies_local_rescue_with_frozen_release(tmp_path):
+def test_lookup_keeps_real_state_of_frozen_release(tmp_path):
     db = seed(tmp_path)
     media = tmp_path / "library" / "Test.mkv"
     media.parent.mkdir(parents=True)
     media.write_bytes(b"x" * 1000)
     conn = sqlite3.connect(db)
     # Segunda versión (sin fichero local): el .strm la fija y el overlay
-    # ve el estado de esa fuente, no la copia local ya completa.
+    # ve el estado de esa fuente, no la copia local ya completa. El rescate
+    # local solo se aplica al .strm principal (sin release).
     conn.execute(
         "INSERT INTO releases(asset_id,tracker,title,size_bytes,health,source,privacy) "
         "VALUES(?,?,?,?,?,?,?)",
@@ -91,9 +92,10 @@ def test_lookup_applies_local_rescue_with_frozen_release(tmp_path):
         str(db), str(path), resolver=Resolver(str(db)),
         allowed_roots=(str(tmp_path),),
     )
-    assert result["status"]["stream_ready"] is True
-    assert result["status"]["buffer_bytes"] == 1000
-    assert result["status"]["waiting_reason"] is None
+    assert result["status"]["stream_ready"] is False
+    assert result["status"]["release_id"] == 2
+    assert result["status"]["source"] == "torrent"
+    assert result["status"]["waiting_reason"] is not None
 
 
 def test_lookup_rejects_non_strm_and_outside_root(tmp_path):

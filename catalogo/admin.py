@@ -1216,6 +1216,7 @@ def prepare_release(
         str(config.db_path),
         key,
         source="manual",
+        release_id=int(release_id),
         client_ip=client_ip,
         user_agent="catalogo-web",
     )

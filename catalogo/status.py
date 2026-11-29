@@ -19,6 +19,7 @@ from .policy import get_policy
 from .resolver import Resolution, Resolver
 from .retention import library_ready
 from .stream import file_offset
+from .version_match import DeviceCapabilities, match_release, select_version
 
 LOG = logging.getLogger(__name__)
 
@@ -482,15 +483,30 @@ def asset_versions(
     max_width: int | None = None,
     supports_4k: bool | None = None,
     supports_dv: bool | None = None,
-) -> tuple[list[dict[str, Any]], int | None]:
+    capabilities: DeviceCapabilities | None = None,
+    with_selection: bool = False,
+) -> tuple[list[dict[str, Any]], int | None] | tuple[list[dict[str, Any]], int | None, dict[str, Any]]:
     with closing(connect(db_path)) as conn:
         asset = conn.execute(
             "SELECT * FROM media_items WHERE key = ? OR media_id = ? LIMIT 1",
             (key, key),
         ).fetchone()
         if asset is None:
-            return [], None
+            empty: dict[str, Any] = {
+                "matched_release_id": None,
+                "reason": "none",
+                "score_breakdown": [],
+                "device": None,
+            }
+            return ([], None, empty) if with_selection else ([], None)
         asset_id = int(asset["id"])
+        caps = capabilities or DeviceCapabilities.from_params(
+            {
+                "max_width": max_width,
+                "supports_4k": supports_4k,
+                "supports_dv": supports_dv,
+            }
+        )
         file_rows = conn.execute(
             """
             SELECT f.release_id, f.local_path, f.library_path, f.state,
@@ -561,12 +577,15 @@ def asset_versions(
             seen_hashes.add(ih)
         is_4k = release_is_4k(rel)
         is_dv = release_is_dolby_vision(rel)
+        matched = match_release(
+            rel, caps, runtime_seconds=int(asset["runtime_seconds"] or 0) or None
+        )
         compat = is_release_compatible(
             rel,
             max_width=max_width,
             supports_4k=supports_4k,
             supports_dv=supports_dv,
-        )
+        ) and matched.compatible
         q_low = str(rel["quality"] or "").lower()
         width, height = (3840, 2160) if is_4k else ((1280, 720) if "720" in q_low else (1920, 1080))
         versions.append({
@@ -576,12 +595,22 @@ def asset_versions(
             "quality": rel["quality"],
             "codec": rel["codec"],
             "audio": rel["audio"],
+            "audio_codec": (
+                rel["audio_codec"] if "audio_codec" in rel.keys() else None
+            ),
+            "parsed_flags": (
+                rel["parsed_flags"] if "parsed_flags" in rel.keys() else None
+            ),
+            "health": rel["health"] if "health" in rel.keys() else None,
             "dolby_vision": is_dv,
             "width": width,
             "height": height,
             "size_bytes": rel["size_bytes"],
+            "seeders": rel["seeders"] if "seeders" in rel.keys() else None,
             "available": is_avail,
             "compatible": compat,
+            "match_score": matched.score,
+            "match_reasons": list(matched.reasons),
         })
 
     prefer_4k = supports_4k is True
@@ -593,13 +622,14 @@ def asset_versions(
             int(v["release_id"]),
         )
     )
-    recommended = next(
-        (v["release_id"] for v in versions if v["available"] and v["compatible"]),
-        None,
-    ) or next(
-        (v["release_id"] for v in versions if v["compatible"]),
-        None,
+    selection = select_version(
+        versions,
+        caps,
+        runtime_seconds=int(asset["runtime_seconds"] or 0) or None,
     )
+    recommended = selection["matched_release_id"]
+    if with_selection:
+        return versions, recommended, selection
     return versions, recommended
 
 
@@ -613,6 +643,7 @@ def asset_status(
     max_width: int | None = None,
     supports_4k: bool | None = None,
     supports_dv: bool | None = None,
+    capabilities: DeviceCapabilities | None = None,
 ) -> dict[str, Any] | None:
     current = now or _now()
     with closing(connect(db_path)) as conn:
@@ -1102,13 +1133,22 @@ def asset_status(
         "seed": seed,
         "updated_at": current.isoformat(),
     }
-    versions, recommended_release_id = asset_versions(
+    versions, recommended_release_id, selection = asset_versions(
         db_path,
         key,
         max_width=max_width,
         supports_4k=supports_4k,
         supports_dv=supports_dv,
+        capabilities=capabilities,
+        with_selection=True,
     )
+    # Un `.strm` de versión o un `?release=` explícito manda: la recomendación
+    # por dispositivo se ofrece como alternativa, nunca sustituye esa elección.
+    if release_id is not None and resolution is not None and resolution.source != "unavailable":
+        selection = dict(selection)
+        selection["matched_release_id"] = int(release_id)
+        selection["reason"] = "manual"
     result["versions"] = versions
     result["recommended_release_id"] = recommended_release_id
+    result["selection"] = selection
     return result

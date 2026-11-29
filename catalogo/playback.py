@@ -106,6 +106,7 @@ def _intent_brief(intent: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": intent.get("id"),
         "source": intent.get("source"),
+        "release_id": intent.get("release_id"),
         "client_ip": intent.get("client_ip"),
         "user_agent": intent.get("user_agent"),
         "created_at": intent.get("created_at"),
@@ -208,8 +209,8 @@ def _collect(
     intent_since = (now - timedelta(hours=INTENT_WINDOW_HOURS)).isoformat()
     with closing(connect(db_path)) as conn:
         lease_rows = conn.execute(
-            "SELECT media_id, session_id, client_ip, user_agent, last_seen "
-            "FROM stream_leases WHERE last_seen >= ? "
+            "SELECT media_id, session_id, client_ip, user_agent, release_id, "
+            "last_seen FROM stream_leases WHERE last_seen >= ? "
             "ORDER BY last_seen DESC LIMIT 200",
             (lease_since,),
         ).fetchall()
@@ -234,6 +235,7 @@ def _collect(
         entry["leases"].append(
             {
                 "session_id": lease.get("session_id"),
+                "release_id": lease.get("release_id"),
                 "kind": _lease_kind(lease.get("session_id")),
                 "client_ip": lease.get("client_ip"),
                 "user_agent": lease.get("user_agent"),
@@ -473,8 +475,9 @@ def detail_payload(
         lease_rows = [
             dict(row)
             for row in conn.execute(
-                "SELECT media_id, session_id, client_ip, user_agent, last_seen "
-                "FROM stream_leases WHERE media_id = ? AND last_seen >= ? "
+                "SELECT media_id, session_id, client_ip, user_agent, "
+                "release_id, last_seen FROM stream_leases "
+                "WHERE media_id = ? AND last_seen >= ? "
                 "ORDER BY last_seen DESC LIMIT 30",
                 (key, lease_since),
             ).fetchall()

@@ -45,6 +45,7 @@ from .status import (
 )
 from .stream import RangeNotSatisfiable, SeekNotReady, StreamTimeout
 from .trackers import tracker_priority
+from .version_match import DeviceCapabilities, match_release
 from .torrent import DisabledBackend, TorrentBackend
 
 CHUNK = 256 * 1024
@@ -61,6 +62,12 @@ FORCED_SEARCH_TTL = 60.0
 _SOURCE_SEARCH_LOCK = threading.Lock()
 _SOURCE_SEARCH_AT: dict[str, float] = {}
 _SOURCE_SEARCH_RESULT: dict[str, bool] = {}
+# Los sondeos del overlay (1,5 s) y el panel llegan en ráfaga. Cachear el
+# estado un segundo elimina consultas repetidas a qBittorrent sin ocultar
+# cambios de buffer: cualquier poll posterior vuelve a leer datos vivos.
+_STATUS_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_STATUS_CACHE_TTL = 1.0
+_STATUS_CACHE_LOCK = threading.Lock()
 
 
 class _NoProwlarr:
@@ -337,6 +344,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 release_id = int(params["release"])
             except ValueError:
                 return self._text(400, "release inválido", head=head)
+        explicit_release = release_id is not None
         download_allowed = (params.get("download") or "").strip().lower() in (
             "1", "true", "yes", "on"
         )
@@ -358,9 +366,17 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 pass
         supports_4k = _parse_bool_param("supports_4k")
         supports_dv = _parse_bool_param("supports_dv")
+        capabilities = DeviceCapabilities.from_params(params)
+        device_selection: dict[str, Any] | None = None
         if (
-            release_id is None
-            and (max_width is not None or supports_4k is False or supports_dv is False)
+            parsed.path == "/prepare"
+            and release_id is None
+            and (
+                max_width is not None
+                or supports_4k is False
+                or supports_dv is False
+                or capabilities.profile_received
+            )
         ):
             try:
                 local_compat = False
@@ -383,14 +399,16 @@ class CatalogHandler(BaseHTTPRequestHandler):
                         max_width=max_width,
                         supports_4k=supports_4k,
                         supports_dv=supports_dv,
-                    )
-                if not local_compat:
-                    _, rec_id = asset_versions(
+                    ) and match_release(rel_info, capabilities).compatible
+                if not local_compat or capabilities.profile_received:
+                    _, rec_id, device_selection = asset_versions(
                         self.db_path,
                         key,
                         max_width=max_width,
                         supports_4k=supports_4k,
                         supports_dv=supports_dv,
+                        capabilities=capabilities,
+                        with_selection=True,
                     )
                     if rec_id is not None:
                         release_id = int(rec_id)
@@ -452,6 +470,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     status = asset_status(
                         self.db_path, key,
                         release_id=pinned.release_id, qbit=None,
+                        capabilities=capabilities,
                     )
                     if status is not None:
                         status = self._local_ready_status(key, status)
@@ -470,27 +489,32 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     pinned.source == "unavailable"
                     or pinned.health in ("dead", "stale")
                 ):
-                    default_res = self.resolver.resolve(key)
-                    if default_res.source in ("library", "local_seed"):
-                        status = asset_status(
-                            self.db_path, key,
-                            release_id=default_res.release_id, qbit=None,
-                        )
-                        if status is not None:
-                            status = self._local_ready_status(key, status)
-                        return _prepared(
-                            202,
-                            {
-                                "prepared": True,
-                                "already_available": True,
-                                "key": key,
-                                "release_id": default_res.release_id,
-                                "info_hash": default_res.info_hash,
-                                "status": status,
-                            },
-                        )
-                    if default_res.source == "torrent" or self._search_sources(key):
-                        release_id = None
+                    # Una elección manual nunca se sustituye por otra versión
+                    # "ya disponible": se anuncia el estado real y se ofrecen
+                    # alternativas para que el cliente decida.
+                    pinned_status = asset_status(
+                        self.db_path, key, release_id=release_id, qbit=None,
+                        capabilities=capabilities,
+                    ) or {}
+                    return _prepared(
+                        503,
+                        {
+                            "error": "release_unavailable",
+                            "message": (
+                                "La versión elegida no está disponible; "
+                                "elige otra de la lista."
+                            ),
+                            "key": key,
+                            "release_id": release_id,
+                            "reason": pinned.reason,
+                            "versions": pinned_status.get("versions") or [],
+                            "recommended_release_id": pinned_status.get(
+                                "recommended_release_id"
+                            ),
+                            "selection": pinned_status.get("selection"),
+                        },
+                        extra_headers={"Retry-After": "30"},
+                    )
             if release_id is None:
                 resolution = self.resolver.resolve(key)
                 if (
@@ -502,6 +526,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     status = asset_status(
                         self.db_path, key,
                         release_id=resolution.release_id, qbit=None,
+                        capabilities=capabilities,
                     )
                     if status is not None:
                         status = self._local_ready_status(key, status)
@@ -532,6 +557,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 self.db_path,
                 key,
                 source="manual",
+                release_id=release_id,
                 client_ip=self.client_address[0],
                 user_agent=self.headers.get("User-Agent"),
             )
@@ -539,6 +565,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 self.db_path,
                 key,
                 f"prepare:{self.client_address[0]}",
+                release_id=release_id,
                 client_ip=self.client_address[0],
                 user_agent=self.headers.get("User-Agent"),
             )
@@ -561,13 +588,42 @@ class CatalogHandler(BaseHTTPRequestHandler):
                         force=True,
                         **ensure_extra,
                     )
-                except (NoSource, ReleaseUnavailable):
-                    # Si ya existe copia local o de librería, servirla al instante.
+                except (NoSource, ReleaseUnavailable) as exc:
+                    if explicit_release:
+                        # La versión elegida a mano no se cambia por otra en
+                        # silencio: se ofrecen alternativas para que el cliente
+                        # decida (contrato Medusa /status).
+                        alt_status = asset_status(
+                            self.db_path, key, release_id=release_id,
+                            qbit=None, capabilities=capabilities,
+                        ) or {}
+                        return _prepared(
+                            503,
+                            {
+                                "error": "release_unavailable",
+                                "message": (
+                                    "La versión elegida no está disponible; "
+                                    "elige otra de la lista."
+                                ),
+                                "key": key,
+                                "release_id": release_id,
+                                "detail": str(exc)[:200],
+                                "versions": alt_status.get("versions") or [],
+                                "recommended_release_id": alt_status.get(
+                                    "recommended_release_id"
+                                ),
+                                "selection": alt_status.get("selection"),
+                            },
+                            extra_headers={"Retry-After": "30"},
+                        )
+                    # Si no hubo elección manual y ya existe copia local,
+                    # servirla al instante.
                     default_res = self.resolver.resolve(key)
                     if default_res.source in ("library", "local_seed"):
                         status = asset_status(
                             self.db_path, key,
                             release_id=default_res.release_id, qbit=None,
+                            capabilities=capabilities,
                         )
                         if status is not None:
                             status = self._local_ready_status(key, status)
@@ -582,9 +638,9 @@ class CatalogHandler(BaseHTTPRequestHandler):
                                 "status": status,
                             },
                         )
-                    # El release (fijado o principal) puede estar muerto o sin
-                    # pares aunque el tracker lo anuncie vivo. Buscamos
-                    # alternativas una vez y reintentamos la mejor.
+                    # El release principal puede estar muerto o sin pares
+                    # aunque el tracker lo anuncie vivo. Buscamos alternativas
+                    # una vez y reintentamos la mejor.
                     if time.monotonic() >= prepare_deadline:
                         raise
                     self._search_sources(key, force=True)
@@ -689,12 +745,14 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 )
             # Sin qBittorrent: el estado vivo lo pide la app a /status.
             status = asset_status(
-                self.db_path, key, release_id=release_id, qbit=None
+                self.db_path, key, release_id=release_id, qbit=None,
+                capabilities=capabilities,
             )
             return _prepared(
                 202,
                 {
                     "prepared": True,
+                    "device_selection": device_selection,
                     "key": key,
                     "release_id": release_id,
                     "info_hash": handle.get("info_hash"),
@@ -708,15 +766,31 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 if self.play_service is not None
                 else None
             )
-            status = asset_status(
-                self.db_path,
-                key,
-                release_id=release_id,
-                qbit=qbit,
-                max_width=max_width,
-                supports_4k=supports_4k,
-                supports_dv=supports_dv,
+            cache_key = (
+                str(self.db_path), key, release_id, max_width, supports_4k,
+                supports_dv, params.get("device") or "", qbit is not None,
             )
+            now_mono = time.monotonic()
+            with _STATUS_CACHE_LOCK:
+                cached = _STATUS_CACHE.get(cache_key)
+            if cached is not None and now_mono - cached[0] < _STATUS_CACHE_TTL:
+                status = cached[1]
+            else:
+                status = asset_status(
+                    self.db_path,
+                    key,
+                    release_id=release_id,
+                    qbit=qbit,
+                    max_width=max_width,
+                    supports_4k=supports_4k,
+                    supports_dv=supports_dv,
+                    capabilities=capabilities,
+                )
+                if status is not None:
+                    with _STATUS_CACHE_LOCK:
+                        if len(_STATUS_CACHE) > 512:
+                            _STATUS_CACHE.clear()
+                        _STATUS_CACHE[cache_key] = (now_mono, status)
             if status is None:
                 return self._json(
                     404, {"error": "sin_estado", "key": key}, head=head
@@ -781,6 +855,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 self.db_path,
                 resolution.key,
                 session_id,
+                release_id=release_id or resolution.release_id,
                 client_ip=self.client_address[0],
                 user_agent=ua or None,
             )
@@ -827,6 +902,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 self.db_path,
                 resolution.key,
                 source=self.play_intent_source,
+                release_id=resolution.release_id,
                 client_ip=self.client_address[0],
                 user_agent=self.headers.get("User-Agent"),
             )
@@ -929,6 +1005,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     self.db_path,
                     resolution.key,
                     source=self.play_intent_source,
+                    release_id=resolution.release_id,
                     client_ip=self.client_address[0],
                     user_agent=self.headers.get("User-Agent"),
                 )
@@ -1025,6 +1102,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     self.db_path,
                     resolution.key,
                     source=self.play_intent_source,
+                    release_id=candidate_id,
                     client_ip=self.client_address[0],
                     user_agent=self.headers.get("User-Agent"),
                 )
@@ -1337,10 +1415,12 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 source.get("original_country"),
             )
             return (
-                # Primero lo que ya se puede servir sin esperar descarga.
+                # La elección manual manda incluso si otra versión ya está en
+                # local: cambiarla por detrás era la causa de que Medusa
+                # reprodujera una versión distinta de la seleccionada.
+                0 if (requested is not None and release_id == requested) else 1,
+                # Después, lo que ya se puede servir sin esperar descarga.
                 available_cache[release_id],
-                # El release pedido manda si está en el mismo nivel.
-                0 if release_id == requested else 1,
                 audio if audio is not None else 9,
                 tracker_priority(source.get("tracker")),
                 health,

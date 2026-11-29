@@ -1021,17 +1021,20 @@ def test_prepare_retries_without_pin_when_release_is_broken(tmp_path, monkeypatc
         response = conn.getresponse()
         body = response.read()
         conn.close()
-        assert response.status == 202, body
-        assert b'"prepared": true' in body
-        assert searched == [("movie:tmdb:2", True)]
-        assert service.ensured == [("movie:tmdb:2", 2), ("movie:tmdb:2", None)]
+        # Una versión elegida a mano no se sustituye por otra en silencio.
+        assert response.status == 503, body
+        assert b'"release_unavailable"' in body
+        assert b'"release_id": 2' in body
+        assert b'"versions"' in body
+        assert searched == []
+        assert service.ensured == [("movie:tmdb:2", 2)]
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
 
 
-def test_prepare_with_dead_release_falls_back_to_library_file(tmp_path):
+def test_prepare_with_dead_release_offers_alternatives_without_switching(tmp_path):
     db, _content = build_db(tmp_path)
     conn_db = sqlite3.connect(db)
     conn_db.execute("UPDATE releases SET health='dead' WHERE id=2")
@@ -1053,9 +1056,10 @@ def test_prepare_with_dead_release_falls_back_to_library_file(tmp_path):
         response = conn.getresponse()
         body = json.loads(response.read().decode())
         conn.close()
-        assert response.status == 202, body
-        assert body["already_available"] is True
-        assert body["status"]["source"] == "library"
+        assert response.status == 503, body
+        assert body["error"] == "release_unavailable"
+        assert body["release_id"] == 2
+        assert "versions" in body
         assert service.ensured == []
     finally:
         server.shutdown()
@@ -1319,6 +1323,62 @@ def test_status_of_local_file_survives_qbit_outage(tmp_path):
         assert payload["source"] == "library"
         assert payload["stream_ready"] is True
         assert CountingDownQbit.calls == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_status_accepts_device_capabilities_and_returns_selection(tmp_path):
+    db, _content = build_db(tmp_path)
+    conn_db = sqlite3.connect(db)
+    conn_db.execute("UPDATE releases SET seeders=2")
+    conn_db.commit()
+    conn_db.close()
+    server = make_server("127.0.0.1", 0, db)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        device = {
+            "max_width": 1920,
+            "video_codecs": ["h264"],
+            "supports_4k": False,
+            "supports_dv": False,
+            "supports_hdr10": False,
+            "audio_codecs": ["aac"],
+            "audio_passthrough": "off",
+            "preferred_audio": ["castellano"],
+            "max_bitrate_bps": 20_000_000,
+        }
+        query = urllib.parse.urlencode(
+            {"key": "movie:tmdb:2", "device": json.dumps(device)}
+        )
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        conn.request("GET", "/status?" + query)
+        response = conn.getresponse()
+        body = json.loads(response.read().decode())
+        conn.close()
+        assert response.status == 200
+        assert body["selection"]["device"]["max_width"] == 1920
+        assert body["selection"]["score_breakdown"]
+        assert "match_score" in body["versions"][0]
+
+        # Con release explícito, la elección manual gana a la recomendación.
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        conn.request(
+            "GET",
+            "/status?" + urllib.parse.urlencode({
+                "key": "movie:tmdb:1", "release": 1,
+                "device": json.dumps(device),
+            }),
+        )
+        response = conn.getresponse()
+        pinned = json.loads(response.read().decode())
+        conn.close()
+        assert response.status == 200
+        assert pinned["selection"]["reason"] == "manual"
+        assert pinned["selection"]["matched_release_id"] == 1
     finally:
         server.shutdown()
         server.server_close()

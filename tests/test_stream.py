@@ -118,6 +118,44 @@ def test_range_out_of_bounds():
         )
 
 
+def test_stream_reuses_piece_states_for_ready_chunks(tmp_path):
+    movie = tmp_path / "movie.mkv"
+    movie.write_bytes(b"S" * (8 * MB))
+    files = [{"index": 0, "name": "movie.mkv", "size": 8 * MB}]
+    piece = 256 * 1024
+    qbit = FakeQbit(files, [2] * (8 * MB // piece), piece_size=piece)
+    handler = FakeHandler()
+    stream_torrent_file(
+        handler, qbit, "hash", 0, 0, 8 * MB - 1,
+        roots=[str(tmp_path)], timeout=1,
+    )
+    assert len(handler.wfile.getvalue()) == 8 * MB
+    # Una sola consulta: las 32 piezas ya estaban listas y se sirven en 8 bloques.
+    assert qbit.calls == 1
+
+
+def test_stream_only_refreshes_while_waiting_at_download_frontier(tmp_path):
+    movie = tmp_path / "movie.mkv"
+    movie.write_bytes(b"F" * (4 * MB))
+    files = [{"index": 0, "name": "movie.mkv", "size": 4 * MB}]
+
+    class FlipQbit(FakeQbit):
+        def piece_states(self, info_hash):
+            super().piece_states(info_hash)
+            if self.calls >= 3:
+                return [2, 2, 2, 2]
+            return list(self._states)
+
+    qbit = FlipQbit(files, [2, 2, 0, 0])
+    handler = FakeHandler()
+    stream_torrent_file(
+        handler, qbit, "hash", 0, 0, 4 * MB - 1,
+        roots=[str(tmp_path)], timeout=5, buffer_bytes=2 * MB,
+    )
+    assert handler.wfile.getvalue() == b"F" * (4 * MB)
+    assert 1 < qbit.calls <= 4
+
+
 def test_wait_pieces_checks_global_range():
     class Q:
         def __init__(self):

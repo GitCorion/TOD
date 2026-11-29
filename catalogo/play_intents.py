@@ -25,6 +25,7 @@ def create(
     ttl_minutes: int = 5,
     client_ip: str | None = None,
     user_agent: str | None = None,
+    release_id: int | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     import time
@@ -43,18 +44,30 @@ def create(
                     (media_id, current.isoformat()),
                 ).fetchone()
                 if row:
-                    return dict(row)
+                    # Cambiar de versión dentro de la ventana de una intención
+                    # anterior no debe heredarse: cada release elegido necesita
+                    # su propia marca de ready/primer byte.
+                    same_release = (
+                        release_id is None
+                        or (
+                            row["release_id"] is not None
+                            and int(row["release_id"]) == int(release_id)
+                        )
+                    )
+                    if same_release:
+                        return dict(row)
                 cur = conn.execute(
                     """
                     INSERT INTO play_intents(media_id, source, client_ip, user_agent,
-                                             created_at, expires_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                                             release_id, created_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         media_id,
                         source,
                         client_ip,
                         user_agent,
+                        int(release_id) if release_id is not None else None,
                         current.isoformat(),
                         expires.isoformat(),
                     ),
@@ -68,7 +81,12 @@ def create(
         except Exception as exc:
             last_err = exc
             time.sleep(0.1 * (attempt + 1))
-    return {"id": 0, "media_id": media_id, "source": source}
+    return {
+        "id": 0,
+        "media_id": media_id,
+        "source": source,
+        "release_id": release_id,
+    }
 
 
 def active(
