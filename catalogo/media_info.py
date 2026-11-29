@@ -33,6 +33,13 @@ PROBE_SIZE = "8M"
 ANALYZE_DURATION = "2M"
 MIN_PROBE_BYTES = 2 * 1024 * 1024
 CACHE_MAX = 512
+REMOTE_FUSE_TYPES = frozenset({
+    "fuse.rclone",
+    "fuse.sshfs",
+    "fuse.davfs",
+    "fuse.s3fs",
+    "fuse.gcsfuse",
+})
 
 _CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 
@@ -222,6 +229,32 @@ def _default_runtime(asset: Any) -> float:
     return 5400.0  # 90 min
 
 
+def _is_remote_fuse(path: Path, mounts_file: Path = Path("/proc/mounts")) -> bool:
+    """Detecta montajes FUSE remotos (p. ej. rclone) para evitar ffprobe síncrono."""
+    try:
+        content = mounts_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    resolved = str(path.resolve(strict=False))
+    best_len = -1
+    best_fstype = ""
+    for line in content.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mount_point = parts[1].replace("\\040", " ").rstrip("/") or "/"
+        fstype = parts[2].casefold()
+        matches = (
+            mount_point == "/"
+            or resolved == mount_point
+            or resolved.startswith(mount_point + "/")
+        )
+        if matches and len(mount_point) > best_len:
+            best_len = len(mount_point)
+            best_fstype = fstype
+    return best_fstype in REMOTE_FUSE_TYPES
+
+
 def _release_fallback(
     asset: Any,
     release: Any,
@@ -229,9 +262,11 @@ def _release_fallback(
     key: str,
     release_id: int | None,
     file_size: int | None,
+    filename: str | None = None,
 ) -> dict[str, Any]:
     title = str(
         (release["title"] if release is not None else "")
+        or filename
         or asset["title"]
         or ""
     )
@@ -467,7 +502,13 @@ def build_media_info(
             cached = dict(_CACHE[cache_key])
             cached["key"] = key
             return _with_local_metadata(cached, resolution, local_path)
-        if path is not None and file_size and file_size >= MIN_PROBE_BYTES:
+        skip_probe = path is not None and _is_remote_fuse(path)
+        if (
+            not skip_probe
+            and path is not None
+            and file_size
+            and file_size >= MIN_PROBE_BYTES
+        ):
             info = probe_file(path, file_size)
             if info is not None and info.get("video") is not None:
                 info["key"] = key
@@ -489,5 +530,6 @@ def build_media_info(
             key=key,
             release_id=release_id,
             file_size=file_size,
+            filename=path.name if path is not None else None,
         )
         return _with_local_metadata(fallback, resolution, local_path)

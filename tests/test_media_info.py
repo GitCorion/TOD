@@ -235,3 +235,42 @@ def test_media_info_caches_ffprobe_by_path_when_release_missing(tmp_path, monkey
     assert first is not None and second is not None
     assert calls == 1
     assert second["local_path"] == str(media_file)
+
+
+def test_media_info_skips_ffprobe_on_remote_fuse_mount(tmp_path, monkeypatch):
+    from catalogo import media_info
+
+    media_info._CACHE.clear()
+    db, _asset_id, _release_id = seed(tmp_path)
+    media_file = tmp_path / "Jackass.2026.WEBDL-1080p.DD+.5.1.mkv"
+    media_file.write_bytes(b"0" * (2 * 1024 * 1024))
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE media_items SET kind=CHAR(109,111,118,105,101), key=CHAR(109,111,118,105,101,58,116,109,100,98,58,49), runtime_seconds=5717 WHERE tmdb=1")
+    conn.execute(
+        "INSERT INTO library_files(kind, tmdb, season, episode, path, size_bytes, source) "
+        "VALUES(CHAR(109,111,118,105,101), 1, 0, 0, ?, ?, CHAR(114,97,100,97,114,114))",
+        (str(media_file), 2 * 1024 * 1024),
+    )
+    conn.commit()
+    conn.close()
+
+    mounts = tmp_path / "mounts"
+    mounts.write_text(f"1crypt:arr {tmp_path.resolve()} fuse.rclone rw 0 0\n", encoding="utf-8")
+    orig_is_remote = media_info._is_remote_fuse
+    monkeypatch.setattr(media_info, "_is_remote_fuse", lambda p: orig_is_remote(p, mounts_file=mounts))
+
+    calls = 0
+    def fail_if_probed(path, size):
+        nonlocal calls
+        calls += 1
+        return None
+
+    monkeypatch.setattr(media_info, "probe_file", fail_if_probed)
+    info = build_media_info(str(db), "movie:tmdb:1", release_id=None)
+    assert info is not None
+    assert calls == 0
+    assert info["local_path"] == str(media_file)
+    assert info["source"] == "release"
+    assert info["duration_seconds"] == 5717.0
+    assert info["audio"][0]["codec"] == "eac3"
+    assert info["audio"][0]["channels"] == 6
