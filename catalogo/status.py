@@ -6,6 +6,7 @@ de qBittorrent, los datos vivos del torrent para progreso/velocidad/ETA.
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from contextlib import closing
@@ -18,6 +19,8 @@ from .policy import get_policy
 from .resolver import Resolution, Resolver
 from .retention import library_ready
 from .stream import file_offset
+
+LOG = logging.getLogger(__name__)
 
 
 class StatusQbit(Protocol):
@@ -116,6 +119,12 @@ def _playback_state(
 def _live_torrent(
     qbit: StatusQbit | None, info_hash: str | None
 ) -> dict[str, Any] | None:
+    """Datos vivos del torrent, o ``None`` si qBittorrent no responde.
+
+    ``/status`` no puede depender de que el cliente esté levantado: un
+    reinicio de qBittorrent convertiría un fichero reproducible en un 500 y
+    Medusa mostraría "No se pudo consultar el estado de la descarga".
+    """
     if qbit is None or not info_hash:
         return None
     wanted = info_hash.lower()
@@ -127,13 +136,16 @@ def _live_torrent(
             found = None
         if found is not None:
             return found
-    for torrent in qbit.torrents(category="ondemand"):
-        if (torrent.get("hash") or "").lower() == wanted:
-            return torrent
-    # Un release puntual puede estar en otra categoría.
-    for torrent in qbit.torrents():
-        if (torrent.get("hash") or "").lower() == wanted:
-            return torrent
+    try:
+        for torrent in qbit.torrents(category="ondemand"):
+            if (torrent.get("hash") or "").lower() == wanted:
+                return torrent
+        # Un release puntual puede estar en otra categoría.
+        for torrent in qbit.torrents():
+            if (torrent.get("hash") or "").lower() == wanted:
+                return torrent
+    except Exception as exc:
+        LOG.debug("qBittorrent no disponible para el estado: %s", exc)
     return None
 
 
@@ -728,6 +740,14 @@ def asset_status(
             resolution = resolver.resolve(key)
     except Exception:
         resolution = None
+
+    # Un fichero de biblioteca/archivo se reproduce directamente: qBittorrent
+    # no aporta nada a este estado y solo añade latencia y un punto de fallo
+    # (un reinicio del cliente convertiría el estado en un 500 para Medusa).
+    # `local_seed` conserva la consulta para informar de la siembra, pero
+    # `_live_torrent` ya tolera que qBittorrent no responda.
+    if resolution is not None and resolution.source == "library":
+        qbit = None
 
     info_hash = None
     if release is not None and release["info_hash"]:

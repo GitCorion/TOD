@@ -3,6 +3,7 @@ from pathlib import Path
 
 from catalogo.db import init_db
 from catalogo.policy import TrackerPolicy, upsert_policy
+from catalogo.qbittorrent import QbittorrentError
 from catalogo.status import asset_status
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "catalogo" / "migrations"
@@ -94,6 +95,57 @@ def test_available_status(tmp_path):
     assert status["state"] == "SEEDING"
     assert status["stream_ready"] is True
     assert status["source"] in ("library", "local_seed")
+    assert status["progress"] == 1
+
+
+class DownQbit(FakeStatusQbit):
+    """qBittorrent caído: cualquier consulta falla y se cuenta."""
+
+    def __init__(self):
+        super().__init__([])
+        self.calls = 0
+
+    def torrents(self, category=None):
+        self.calls += 1
+        raise QbittorrentError("qBittorrent no responde")
+
+
+def test_live_torrent_ignores_qbit_outage():
+    from catalogo.status import _live_torrent
+
+    assert _live_torrent(DownQbit(), "hash1") is None
+
+
+def test_library_status_does_not_consult_qbit(tmp_path):
+    # Un fichero de biblioteca se reproduce sin qBittorrent: no debe haber
+    # ni una consulta al cliente, caído o no.
+    db, asset_id, _release_id = seed(tmp_path, complete=True)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "UPDATE torrent_files SET library_path=?, local_path=NULL, "
+        "state='archived', storage_location='1FICHIER' WHERE asset_id=?",
+        (str(tmp_path / "Movie.mkv"), asset_id),
+    )
+    conn.commit()
+    conn.close()
+
+    qbit = DownQbit()
+    status = asset_status(db, "movie:tmdb:1", qbit=qbit)
+    assert qbit.calls == 0
+    assert status["source"] == "library"
+    assert status["stream_ready"] is True
+    assert status["progress"] == 1
+
+
+def test_local_seed_status_survives_qbit_outage(tmp_path):
+    # Con el fichero completo en disco, un reinicio de qBittorrent no debe
+    # convertir el estado en un error ni quitar la reproducibilidad.
+    db, _asset_id, _release_id = seed(tmp_path, complete=True, local=True)
+    qbit = DownQbit()
+    status = asset_status(db, "movie:tmdb:1", qbit=qbit)
+    assert qbit.calls >= 1
+    assert status["source"] == "local_seed"
+    assert status["stream_ready"] is True
     assert status["progress"] == 1
 
 

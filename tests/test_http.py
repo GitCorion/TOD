@@ -1272,3 +1272,54 @@ def test_status_explicit_release_keeps_cooldown_state(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_status_of_local_file_survives_qbit_outage(tmp_path):
+    """Regresión: /status no debe fallar si qBittorrent está reiniciándose.
+
+    El plugin de Jellyfin convertía el 500 de TOD en el mensaje de Medusa
+    "No se pudo consultar el estado de la descarga" aunque el fichero estuviera
+    ya en biblioteca y la reproducción fuera directa.
+    """
+    from catalogo.qbittorrent import QbittorrentError
+
+    db, _content = build_db(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "UPDATE torrent_files SET library_path=?, local_path=NULL, "
+        "state='archived' WHERE asset_id="
+        "(SELECT id FROM media_items WHERE key='movie:tmdb:1')",
+        (str(tmp_path / "local.mkv"),),
+    )
+    conn.commit()
+    conn.close()
+
+    class CountingDownQbit:
+        calls = 0
+
+        def torrents(self, category=None):
+            type(self).calls += 1
+            raise QbittorrentError("qBittorrent no responde")
+
+    class DownPlayService:
+        qbit_write = CountingDownQbit()
+
+    server = make_server("127.0.0.1", 0, db, play_service=DownPlayService())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        conn.request("GET", "/status?key=movie%3Atmdb%3A1")
+        response = conn.getresponse()
+        payload = json.loads(response.read())
+        status = response.status
+        conn.close()
+        assert status == 200
+        assert payload["source"] == "library"
+        assert payload["stream_ready"] is True
+        assert CountingDownQbit.calls == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
