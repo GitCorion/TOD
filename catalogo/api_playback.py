@@ -25,6 +25,11 @@ def _int(value: Any, default: int) -> int:
         return default
 
 
+def _detection(config: Any, error: str | None) -> bool:
+    """Sin API key o con fallo no podemos afirmar qué suena en Jellyfin."""
+    return bool(config and config.jellyfin_api_key and error is None)
+
+
 def _jellyfin_keys(config: Any) -> tuple[set[str], str | None]:
     if not config or not config.jellyfin_api_key:
         return set(), None
@@ -75,6 +80,7 @@ def handle(
             include_recent=_flag(params.get("recent")),
             live=live,
             jellyfin_error=jellyfin_error,
+            jellyfin_detection=_detection(app.config, jellyfin_error),
             qbit_error=qbit_error,
         )
 
@@ -84,8 +90,17 @@ def handle(
             raise WebError(400, "falta key")
         qbit, qbit_error = app.qbit()
         sessions, jellyfin_error = _jellyfin_sessions(app.config)
+        try:
+            keys = jellyfin.playing_keys(app.config, sessions=sessions) if sessions else set()
+        except Exception as exc:
+            keys = set()
+            jellyfin_error = jellyfin_error or str(exc)[:200]
         data = playback.detail_payload(
-            app.db_path, key, qbit=qbit, jellyfin_sessions=sessions
+            app.db_path,
+            key,
+            qbit=qbit,
+            jellyfin_sessions=sessions,
+            jellyfin_keys=keys,
         )
         if data is None:
             raise WebError(404, "título no encontrado")
@@ -104,6 +119,7 @@ def handle(
             any_q=needles,
         )
         data["jellyfin_error"] = jellyfin_error
+        data["jellyfin_detection"] = _detection(app.config, jellyfin_error)
         data["qbit_error"] = qbit_error
         return 200, data
 

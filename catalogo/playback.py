@@ -19,7 +19,7 @@ INTENT_WINDOW_HOURS = 6
 LEASE_DETAIL_WINDOW_SECONDS = 3600
 MAX_ITEMS = 8
 
-_RANK = {"playing": 0, "preparing": 1, "recent": 2}
+_RANK = {"playing": 0, "preparing": 1, "past": 2}
 
 
 class _SnapshotQbit:
@@ -132,6 +132,71 @@ def _is_active(intent: dict[str, Any], current: datetime) -> bool:
     return expires is None or expires > current
 
 
+def _lease_kind(session_id: Any) -> str:
+    """`prepare:` no es reproducción: lo crea el botón Preparar de la ficha."""
+    value = str(session_id or "")
+    if value.startswith("jellyfin:"):
+        return "jellyfin"
+    if value.startswith("prepare:"):
+        return "prepare"
+    return "range"
+
+
+def _lease_is_recent(lease: dict[str, Any], now: datetime) -> bool:
+    seen = _parse_ts(lease.get("last_seen"))
+    return seen is not None and (now - seen).total_seconds() <= LEASE_GRACE_SECONDS
+
+
+def classify(
+    leases: list[dict[str, Any]],
+    intents: list[dict[str, Any]],
+    *,
+    in_jellyfin: bool,
+    now: datetime,
+) -> dict[str, Any]:
+    """Estado honesto: quién reproduce ahora y qué pasó en el pasado.
+
+    Solo una sesión de Jellyfin o un `Range` reciente a `/play` acreditan
+    reproducción. Un lease `prepare:` o una intención indican preparación.
+    El pasado se informa con la evidencia real: primer byte, preparación
+    lista, fallo antes de preparar o ausencia de datos.
+    """
+    in_jellyfin = in_jellyfin or any(
+        _lease_kind(lease.get("session_id")) == "jellyfin"
+        and _lease_is_recent(lease, now)
+        for lease in leases
+    )
+    by_range = any(
+        _lease_kind(lease.get("session_id")) == "range"
+        and _lease_is_recent(lease, now)
+        for lease in leases
+    )
+    if in_jellyfin or by_range:
+        return {
+            "activity": "playing",
+            "playing_via": "jellyfin" if in_jellyfin else "range",
+            "outcome": "playing",
+        }
+    preparing = any(_is_active(intent, now) for intent in intents) or any(
+        _lease_kind(lease.get("session_id")) == "prepare"
+        and _lease_is_recent(lease, now)
+        for lease in leases
+    )
+    if preparing:
+        return {"activity": "preparing", "playing_via": None, "outcome": "preparing"}
+    if any(intent.get("first_byte_at") for intent in intents):
+        outcome = "played"
+    elif any(intent.get("ready_at") for intent in intents):
+        outcome = "prepared"
+    elif intents:
+        outcome = "failed"
+    elif leases:
+        outcome = "unknown"
+    else:
+        outcome = "none"
+    return {"activity": "past", "playing_via": None, "outcome": outcome}
+
+
 def _collect(
     db_path: str,
     *,
@@ -169,6 +234,7 @@ def _collect(
         entry["leases"].append(
             {
                 "session_id": lease.get("session_id"),
+                "kind": _lease_kind(lease.get("session_id")),
                 "client_ip": lease.get("client_ip"),
                 "user_agent": lease.get("user_agent"),
                 "last_seen": lease.get("last_seen"),
@@ -185,19 +251,16 @@ def _collect(
         entry["intents"].append(_intent_brief(intent))
         entry["since"] = max(entry["since"], _timestamp(intent.get("created_at")))
 
+    keys = frozenset(jellyfin_keys or ())
     for key, entry in grouped.items():
-        active_lease = any(
-            _parse_ts(lease.get("last_seen")) is not None
-            and (now - _parse_ts(lease["last_seen"])).total_seconds()
-            <= LEASE_GRACE_SECONDS
-            for lease in entry["leases"]
+        entry.update(
+            classify(
+                entry["leases"],
+                entry["intents"],
+                in_jellyfin=key in keys,
+                now=now,
+            )
         )
-        if key in jellyfin_keys or active_lease:
-            entry["activity"] = "playing"
-        elif any(_is_active(intent, now) for intent in entry["intents"]):
-            entry["activity"] = "preparing"
-        else:
-            entry["activity"] = "recent"
     return grouped
 
 
@@ -239,6 +302,7 @@ def now_payload(
     live: bool = True,
     now: datetime | None = None,
     jellyfin_error: str | None = None,
+    jellyfin_detection: bool = False,
     qbit_error: str | None = None,
 ) -> dict[str, Any]:
     """Resumen de Inicio: reproducciones activas, en preparación y recientes."""
@@ -250,14 +314,14 @@ def now_payload(
     grouped = _collect(db_path, jellyfin_keys=frozenset(jellyfin_keys or ()), now=current)
     entries = [
         (key, item) for key, item in grouped.items()
-        if include_recent or item["activity"] != "recent"
+        if include_recent or item["activity"] != "past"
     ]
     entries.sort(
         key=lambda pair: (_RANK.get(pair[1]["activity"], 9), -pair[1]["since"])
     )
 
     items: list[dict[str, Any]] = []
-    counts = {"playing": 0, "preparing": 0, "recent": 0}
+    counts = {"playing": 0, "preparing": 0, "played": 0, "unconfirmed": 0}
     client = _SnapshotQbit(qbit) if live and qbit is not None else None
     with closing(connect(db_path)) as conn:
         for key, entry in entries[:cap]:
@@ -265,12 +329,18 @@ def now_payload(
             if identity is None:
                 continue
             activity = entry["activity"]
-            counts[activity] += 1
+            outcome = entry["outcome"]
+            counts["playing" if activity == "playing"
+                   else "preparing" if activity == "preparing"
+                   else "played" if outcome == "played"
+                   else "unconfirmed"] += 1
             status = _status_for(db_path, key, client)
             items.append(
                 {
                     **identity,
                     "activity": activity,
+                    "outcome": outcome,
+                    "playing_via": entry.get("playing_via"),
                     "since": datetime.fromtimestamp(
                         entry["since"], tz=timezone.utc
                     ).isoformat() if entry["since"] else None,
@@ -285,6 +355,7 @@ def now_payload(
         "counts": counts,
         "generated_at": current.isoformat(),
         "jellyfin_error": jellyfin_error,
+        "jellyfin_detection": bool(jellyfin_detection),
         "qbit_error": qbit_error,
     }
 
@@ -378,6 +449,7 @@ def detail_payload(
     *,
     qbit: Any | None = None,
     jellyfin_sessions: list[dict[str, Any]] | None = None,
+    jellyfin_keys: Any = (),
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Detalle completo y auditable de una reproducción."""
@@ -390,7 +462,7 @@ def detail_payload(
         lease_since = (
             current - timedelta(seconds=LEASE_DETAIL_WINDOW_SECONDS)
         ).isoformat()
-        leases = [
+        lease_rows = [
             dict(row)
             for row in conn.execute(
                 "SELECT media_id, session_id, client_ip, user_agent, last_seen "
@@ -398,6 +470,13 @@ def detail_payload(
                 "ORDER BY last_seen DESC LIMIT 30",
                 (key, lease_since),
             ).fetchall()
+        ]
+        leases = [
+            {
+                **row,
+                "kind": _lease_kind(row.get("session_id")),
+            }
+            for row in lease_rows
         ]
         intents = [
             _intent_brief(dict(row))
@@ -407,6 +486,12 @@ def detail_payload(
                 (key,),
             ).fetchall()
         ]
+        session_state = classify(
+            leases,
+            intents,
+            in_jellyfin=key in frozenset(jellyfin_keys or ()),
+            now=current,
+        )
         events = [
             dict(row)
             for row in conn.execute(
@@ -427,6 +512,7 @@ def detail_payload(
     status = _status_for(db_path, key, _SnapshotQbit(qbit) if qbit is not None else None)
     return {
         **identity,
+        **session_state,
         "status": status,
         "timeline": _timeline(status, intents),
         "leases": leases,

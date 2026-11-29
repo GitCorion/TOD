@@ -1678,7 +1678,7 @@ html[data-theme="light"] .detail-backdrop-scrim {
   .home-quick-add .btn { width: 100%; }
 }
 
-/* Monitor de reproducción */
+/* Reproducción: resumen y detalle */
 .playback-list { display: grid; gap: 8px; }
 .playback-row {
   border: 1px solid var(--rule); border-radius: var(--radius-lg);

@@ -3,7 +3,7 @@ import { esc, fmtDate, fmtRelative } from '../format.js';
 import { eventLabel } from '../labels.js';
 import { navigate } from '../router.js';
 import {
-  activityChip, logRows, metricRows, playbackChip, progressLine, timelineHtml,
+  logRows, metricRows, outcomeLabel, progressLine, sessionChip, sourceLabel, timelineHtml,
 } from '../playback_ui.js';
 import { $, empty, icon, setHeader, thumb } from '../ui.js';
 
@@ -67,7 +67,7 @@ function sessionsHtml(data) {
     })),
     ...leases.map((lease) => ({
       session: lease.session_id, ip: lease.client_ip, agent: lease.user_agent,
-      seen: lease.last_seen, extra: '', kind: 'Lease',
+      seen: lease.last_seen, extra: '', kind: 'Reproductor',
     })),
     ...(data.intents || []).map((intent) => ({
       session: `intención #${intent.id}`, ip: intent.client_ip, agent: intent.user_agent,
@@ -88,12 +88,8 @@ function sessionsHtml(data) {
 
 function bodyHtml(data) {
   const status = data.status || {};
-  const metrics = metricRows(status);
-  const now = Date.now();
-  const liveLease = String(status.playback_state || '').toUpperCase() === 'READY'
-    || (data.leases || []).some((lease) => lease.last_seen && now - new Date(lease.last_seen).getTime() < 120000);
-  const activeIntent = (data.intents || []).some((intent) => !intent.consumed_at && (!intent.expires_at || new Date(intent.expires_at) > now));
-  const activity = liveLease ? 'playing' : activeIntent ? 'preparing' : 'recent';
+  const metrics = [['Resultado', outcomeLabel(data)], ...metricRows(status)];
+  const noDetection = data.jellyfin_detection === false;
   return `
     <div class="panel section" style="margin-top:0">
       <div class="panel-body">
@@ -103,10 +99,10 @@ function bodyHtml(data) {
             <h2 style="margin:0;font-size:17px">${esc(data.title || data.key)}</h2>
             <div class="tiny faint">${esc(titleFor(data))} · <span class="mono">${esc(data.key)}</span></div>
             <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">
-              ${activityChip(activity)}
-              ${playbackChip(status)}
+              ${sessionChip(data)}
               ${data.asset_id ? `<a class="btn btn-sm btn-ghost" href="#/title/${data.asset_id}">Abrir ficha</a>` : ''}
             </div>
+            ${noDetection ? `<div class="tiny faint" style="margin-top:4px">Sin datos de Jellyfin: no se puede confirmar qué se está reproduciendo ahora mismo.</div>` : ''}
           </div>
         </div>
       </div>
@@ -130,7 +126,7 @@ function bodyHtml(data) {
     </div>
 
     <div class="panel flush section">
-      <div class="panel-head"><h2>Sesiones, leases e intenciones</h2>${data.jellyfin_error ? `<span class="right tiny faint">Jellyfin: ${esc(data.jellyfin_error)}</span>` : ''}</div>
+      <div class="panel-head"><h2>Sesiones e intentos</h2>${data.jellyfin_error ? `<span class="right tiny faint">Jellyfin: ${esc(data.jellyfin_error)}</span>` : ''}</div>
       <div class="panel-body" style="padding:0">${sessionsHtml(data)}</div>
     </div>
 
@@ -149,7 +145,7 @@ function bodyHtml(data) {
 function logsHtml(data, level, q) {
   return `<div class="panel flush">
     <div class="panel-head">
-      <h2>${icon('terminal', 'sm')} Registros de esta reproducción</h2>
+      <h2>${icon('terminal', 'sm')} Registros</h2>
       <a class="right tiny faint" href="#/logs?q=${encodeURIComponent(data.key)}">Ver todos</a>
     </div>
     <div class="log-toolbar">
@@ -160,7 +156,7 @@ function logsHtml(data, level, q) {
       </div>
       <label class="library-search" style="flex:1 1 220px;max-width:340px;height:30px">
         ${icon('search')}
-        <input id="playbackLogsQuery" value="${esc(q)}" placeholder="Filtrar registros…" autocomplete="off" aria-label="Filtrar registros de esta reproducción">
+        <input id="playbackLogsQuery" value="${esc(q)}" placeholder="Filtrar registros…" autocomplete="off" aria-label="Filtrar registros">
       </label>
       <div class="row" style="margin-left:auto">
         <label class="inline check tiny"><input type="checkbox" id="playbackLogsAuto" checked> Auto (5s)</label>
@@ -169,7 +165,7 @@ function logsHtml(data, level, q) {
     </div>
     <div class="log-viewer" id="playbackLogViewer">${logRows(data.logs)}</div>
     <div class="panel-body" style="padding-top:8px">
-      <span class="tiny faint">Filtro automático por clave, hash y release de esta reproducción.</span>
+      <span class="tiny faint">Filtrados por título, hash y release.</span>
     </div>
   </div>`;
 }
@@ -220,18 +216,17 @@ async function renderIndex({ signal }) {
     const status = item.status || {};
     return `<a class="media-row" href="#/playback?key=${encodeURIComponent(item.key)}">
       ${thumb(item.poster_path, item.title)}
-      <div class="info"><strong>${esc(item.title || item.key)}</strong><small>${esc(titleFor(item))} · ${esc(status.source || '—')}</small></div>
-      ${activityChip(item.activity)}
-      ${playbackChip(status)}
+      <div class="info"><strong>${esc(item.title || item.key)}</strong><small>${esc(titleFor(item))} · ${esc(sourceLabel(status.source))}</small></div>
+      ${sessionChip(item)}
       ${icon('chevron', 'sm')}
     </a>`;
   }).join('')}</div>` : empty(
-    'Sin reproducciones recientes',
+    'Sin reproducciones',
     'Abre un .strm en Jellyfin para ver aquí el estado, el arranque y los registros.',
   );
   $('#view').innerHTML = `
     <div class="panel section" style="margin-top:0">
-      <div class="panel-head"><h2>Monitor de reproducción</h2><a class="right tiny faint" href="#/dashboard">Volver al inicio</a></div>
+      <div class="panel-head"><h2>Sesiones de reproducción</h2><a class="right tiny faint" href="#/dashboard">Inicio</a></div>
       <div class="panel-body" style="padding:0">${rows}</div>
     </div>`;
 }

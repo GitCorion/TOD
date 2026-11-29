@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import { attentionCard, paintAttention } from '../attention.js';
 import { esc, fmtBytes, fmtInt, fmtRelative, fmtSpeed } from '../format.js';
 import { jobLabel, jobState } from '../labels.js';
-import { activityChip, playbackChip, progressLine } from '../playback_ui.js';
+import { progressLine, sessionChip, sourceLabel } from '../playback_ui.js';
 import { state } from '../store.js';
 import { $, $$, barPercent, empty, icon, poster, setHeader, thumb } from '../ui.js';
 
@@ -46,15 +46,13 @@ function playbackRows(items) {
   if (!items.length) {
     return empty(
       'Nada en reproducción ahora mismo',
-      'Aparecerá aquí cuando Jellyfin abra un .strm del catálogo. Los intentos recientes también se muestran para depurar.',
-      '<a class="btn btn-sm btn-ghost" href="#/playback">Abrir monitor de reproducción</a>',
+      '«Reproduciendo» exige una sesión real de Jellyfin. Aquí también se muestran los últimos intentos y qué pasó con cada uno.',
+      '<a class="btn btn-sm btn-ghost" href="#/playback">Ver reproducción</a>',
     );
   }
   return `<div class="playback-list">${items.map((item) => {
     const st = item.status || {};
-    const meta = st.speed_bps ? fmtSpeed(st.speed_bps)
-      : item.activity === 'preparing' ? 'Preparando fuente'
-        : item.activity === 'recent' ? 'Último intento' : '—';
+    const meta = st.speed_bps ? fmtSpeed(st.speed_bps) : sourceLabel(st.source);
     return `<details class="playback-row" data-key="${esc(item.key)}">
       <summary>
         ${thumb(item.poster_path, item.title)}
@@ -62,8 +60,7 @@ function playbackRows(items) {
           <strong>${esc(item.title || item.key)}</strong>
           <small>${esc(item.year || '—')} · ${esc(meta)} · ${esc(fmtRelative(item.since))}</small>
         </div>
-        ${activityChip(item.activity)}
-        ${playbackChip(st)}
+        ${sessionChip(item)}
         ${icon('chevron', 'sm')}
       </summary>
       <div class="playback-row-body">
@@ -82,8 +79,8 @@ function playbackRows(items) {
 function playbackPanel(items) {
   return `<section class="panel section" id="playbackPanel">
     <div class="panel-head">
-      <h2>${icon('play', 'sm')} Reproduciendo ahora</h2>
-      <a class="right tiny faint" href="#/playback">Monitor de reproducción</a>
+      <h2>${icon('play', 'sm')} Reproducción</h2>
+      <a class="right tiny faint" href="#/playback">Ver detalle</a>
     </div>
     <div class="panel-body" id="playbackPanelBody">${playbackRows(items)}</div>
   </section>`;

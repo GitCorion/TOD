@@ -74,16 +74,24 @@ def test_now_payload_groups_leases_and_marks_activity(tmp_path):
     items = {item["key"]: item for item in data["items"]}
     assert set(items) == {"movie:tmdb:1", "movie:tmdb:2"}
     assert items["movie:tmdb:1"]["activity"] == "playing"
+    assert items["movie:tmdb:1"]["playing_via"] == "jellyfin"
+    assert items["movie:tmdb:1"]["outcome"] == "playing"
     assert items["movie:tmdb:1"]["in_jellyfin"] is False
     assert len(items["movie:tmdb:1"]["leases"]) == 2
-    assert data["counts"] == {"playing": 2, "preparing": 0, "recent": 0}
+    assert data["counts"] == {
+        "playing": 2, "preparing": 0, "played": 0, "unconfirmed": 0,
+    }
 
 
 def test_now_payload_distinguishes_preparing_and_recent(tmp_path):
     db, _asset_id, _release_id = seed(tmp_path)
     data = now_payload(db, jellyfin_keys=set())
     assert [item["activity"] for item in data["items"]] == ["playing", "preparing"]
+    live = data["items"][0]
+    assert live["playing_via"] == "jellyfin"
+    assert live["outcome"] == "playing"
     preparing = next(item for item in data["items"] if item["key"] == "movie:tmdb:2")
+    assert preparing["outcome"] == "preparing"
     assert preparing["status"]["key"] == "movie:tmdb:2"
     assert preparing["status"]["state"] == "UNAVAILABLE"
     limited = now_payload(db, limit=1)
@@ -103,7 +111,72 @@ def test_now_payload_hides_recent_when_requested(tmp_path):
     data = now_payload(db, include_recent=False)
     assert [item["key"] for item in data["items"]] == ["movie:tmdb:1"]
     full = now_payload(db)
-    assert full["counts"]["recent"] == 1
+    past = next(item for item in full["items"] if item["key"] == "movie:tmdb:2")
+    assert past["activity"] == "past"
+    assert past["outcome"] == "failed"
+    assert full["counts"]["unconfirmed"] == 1
+
+
+def test_prepare_lease_is_not_playback(tmp_path):
+    db, _asset_id, _release_id = seed(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "UPDATE play_intents SET consumed_at = ?, expires_at = ? WHERE media_id = ?",
+        (_stamp(5), _stamp(10), "movie:tmdb:2"),
+    )
+    conn.execute(
+        "INSERT INTO stream_leases(media_id, session_id, client_ip, user_agent, last_seen) "
+        "VALUES(?,?,?,?,?)",
+        ("movie:tmdb:2", "prepare:127.0.0.1", "127.0.0.1", "web", _stamp(5)),
+    )
+    conn.commit()
+    conn.close()
+    data = now_payload(db)
+    item = next(row for row in data["items"] if row["key"] == "movie:tmdb:2")
+    assert item["activity"] == "preparing"
+    assert item["outcome"] == "preparing"
+    assert item["playing_via"] is None
+    assert data["counts"]["playing"] == 1
+    assert data["counts"]["preparing"] == 1
+
+
+def test_range_request_alone_proves_playback(tmp_path):
+    db, _asset_id, _release_id = seed(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "DELETE FROM stream_leases WHERE session_id LIKE 'jellyfin:%'"
+    )
+    conn.commit()
+    conn.close()
+    data = now_payload(db)
+    item = next(row for row in data["items"] if row["key"] == "movie:tmdb:1")
+    assert item["activity"] == "playing"
+    assert item["playing_via"] == "range"
+    assert item["outcome"] == "playing"
+
+
+def test_past_playback_reports_first_byte_and_available(tmp_path):
+    db, _asset_id, _release_id = seed(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "UPDATE stream_leases SET last_seen = ?", (_stamp(400),)
+    )
+    conn.execute(
+        "UPDATE play_intents SET consumed_at = ?, expires_at = ? WHERE media_id = ?",
+        (_stamp(400), _stamp(300), "movie:tmdb:1"),
+    )
+    conn.execute(
+        "UPDATE play_intents SET consumed_at = ?, expires_at = ? WHERE media_id = ?",
+        (_stamp(400), _stamp(300), "movie:tmdb:2"),
+    )
+    conn.commit()
+    conn.close()
+    data = now_payload(db)
+    played = next(row for row in data["items"] if row["key"] == "movie:tmdb:1")
+    assert played["activity"] == "past"
+    assert played["outcome"] == "played"
+    assert data["counts"]["played"] == 1
+    assert data["counts"]["playing"] == 0
 
 
 def test_detail_payload_includes_timeline_events_and_failures(tmp_path):
@@ -116,6 +189,12 @@ def test_detail_payload_includes_timeline_events_and_failures(tmp_path):
     assert len(data["leases"]) == 2
     assert data["stream_failures"][0]["reason"] == "no_contiguous_buffer"
     assert data["events"][0]["kind"] == "web.prepare"
+    assert data["activity"] == "playing"
+    assert data["outcome"] == "playing"
+    assert data["playing_via"] == "jellyfin"
+    assert detail_payload(
+        db, "movie:tmdb:1", jellyfin_keys={"movie:tmdb:1"}
+    )["playing_via"] == "jellyfin"
     assert detail_payload(db, "movie:desconocido") is None
 
 
@@ -173,11 +252,14 @@ def test_api_now_and_detail(tmp_path):
     code, now = api_playback.handle(app, ["playback", "now"], {}, {})
     assert code == 200
     assert now["items"]
+    assert now["jellyfin_detection"] is False
     code, detail = api_playback.handle(
         app, ["playback", "detail"], {"key": "movie:tmdb:1"}, {}
     )
     assert code == 200
     assert detail["logs"] == []
+    assert detail["jellyfin_detection"] is False
+    assert detail["activity"] in ("playing", "past", "preparing")
     with pytest.raises(WebError) as missing:
         api_playback.handle(app, ["playback", "detail"], {}, {})
     assert missing.value.status == 400

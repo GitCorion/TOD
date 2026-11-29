@@ -175,10 +175,10 @@ La página de la película o del episodio.
 
 Son pantallas de operación; comparten el sistema y no se reinventan.
 
-- **Inicio:** avisos, panel «Reproduciendo ahora» (con resumen desplegable y enlace al
-  monitor), cifras de la biblioteca, últimas incorporaciones, alta rápida,
+- **Inicio:** avisos, panel «Reproducción» (con resumen desplegable y enlace al
+  detalle), cifras de la biblioteca, últimas incorporaciones, alta rápida,
   cola de descargas, Radarr/Sonarr y últimas tareas.
-- **Monitor de reproducción:** vista `#/playback` para depurar. Muestra la línea de
+- **Reproducción:** vista `#/playback` para depurar. Muestra la línea de
   tiempo del arranque (petición → preparación → primer byte → cambio de fuente),
   el estado vivo (buffer, velocidad, fuente, swarm), sesiones y leases, eventos,
   fallos del guard y registros filtrados por clave, hash y release. El resumen se
@@ -402,7 +402,7 @@ Un título tiene un estado principal, el que explica si se puede ver.
 | `catalogo/web_static/js/views/add.js` | Alta: buscador, resultados, lotes y últimas entradas |
 | `catalogo/web_static/js/app.js` | Eventos globales, selección, paleta y tareas |
 | `catalogo/web_static/js/playback_ui.js` | Piezas compartidas del monitor de reproducción |
-| `catalogo/web_static/js/views/playback.js` | Monitor de reproducción: arranque, estado y registros |
+| `catalogo/web_static/js/views/playback.js` | Reproducción: arranque, estado y registros |
 | `catalogo/playback.py`, `catalogo/api_playback.py` | Agregación de leases/intenciones y API de solo lectura |
 | `catalogo/ondemand.py` | Catálogo agrupado, facetas y estado de cada título |
 | `tests/` | Pruebas del motor y de la API |
@@ -430,8 +430,11 @@ Un título tiene un estado principal, el que explica si se puede ver.
 - **Serie:** héroe, franja, temporadas y episodios.
 - **Alta:** buscador primero, resultados y últimas entradas.
 - **Inicio, Actividad y Sistema:** conservan su estructura operativa y comparten
-  el sistema. Inicio incorpora el resumen «Reproduciendo ahora»; `#/playback`
-  ofrece el detalle auditable de la reproducción.
+  el sistema. Inicio incorpora el resumen «Reproducción»; `#/playback`
+  ofrece el detalle auditable de la reproducción. «Reproduciendo» exige una sesión
+  real de Jellyfin o un `Range` de `/play`; un `prepare:` nunca cuenta como
+  reproducción. El pasado se informa por evidencia: vídeo servido, solo preparado,
+  fallo antes de preparar o sin confirmación.
 
 Lo siguiente, si se retoma: el alta puede ganar una búsqueda mientras se escribe
 y la ficha un fondo de TMDB si se guarda `backdrop_path`; ninguna de las dos es
