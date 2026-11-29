@@ -85,6 +85,7 @@ def clean_broken(
         "checked": 0,
         "broken": [],
         "removed": [],
+        "files_deleted": 0,
         "strm_removed": [],
         "errors": [],
         "dry_run": dry_run,
@@ -145,17 +146,21 @@ def clean_broken(
                     release_ids.add(int(sibling["id"]))
                     if sibling["asset_id"] is not None:
                         asset_ids.add(int(sibling["asset_id"]))
+            # El tracker ha confirmado que el release ya no existe: se borra
+            # el torrent y sus datos. Se asume que el *arr ya tiene la copia.
+            files_deleted = True
             report["broken"].append(
                 {
                     "info_hash": row["info_hash"],
                     "release_ids": sorted(release_ids),
                     "asset_ids": sorted(asset_ids),
+                    "files_deleted": files_deleted,
                 }
             )
             if dry_run:
                 continue
             try:
-                qbit_write.delete(row["info_hash"], delete_files=True)
+                qbit_write.delete(row["info_hash"], delete_files=files_deleted)
             except Exception as exc:
                 report["errors"].append(
                     f"{row['info_hash'][:12]}: {str(exc)[:150]}"
@@ -182,6 +187,7 @@ def clean_broken(
                 """,
                 (int(row["id"]),),
             )
+            report["files_deleted"] += 1
             if release_ids:
                 placeholders = ",".join("?" for _ in release_ids)
                 conn.execute(

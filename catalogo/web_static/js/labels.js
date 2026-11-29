@@ -367,6 +367,25 @@ export const TASKS = [
     ],
   },
   {
+    kind: 'clean-broken', title: 'Limpiar torrents rotos', category: 'siembra',
+    desc: 'Borra el torrent y sus datos cuando el tracker confirma que el release ya no existe.',
+    fields: [
+      { name: 'limit', label: 'Torrents', type: 'number', value: 10, min: 1 },
+      { name: 'execute', label: 'Aplicar cambios reales', type: 'checkbox', value: false },
+    ],
+    danger: true,
+  },
+  {
+    kind: 'clean-dead', title: 'Limpiar fuentes muertas', category: 'siembra',
+    desc: 'Borra releases confirmados muertos por el chequeo de salud, sin sesión ni siembra activa.',
+    fields: [
+      { name: 'limit', label: 'Fuentes', type: 'number', value: 10, min: 1 },
+      { name: 'older_hours', label: 'Antigüedad (h)', type: 'number', value: 24, min: 1 },
+      { name: 'execute', label: 'Aplicar cambios reales', type: 'checkbox', value: false },
+    ],
+    danger: true,
+  },
+  {
     kind: 'move-completed', title: 'Mover completados a archivo', category: 'siembra',
     desc: 'Mueve los torrents on-demand completados al archivo siguiendo sembrando.',
     fields: [

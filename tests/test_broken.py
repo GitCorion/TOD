@@ -102,9 +102,10 @@ def test_broken_movie_removes_torrent_and_strm(tmp_path):
     db, root, _asset, default, version, release_id = seed_movie(tmp_path)
     read, write = FakeRead(), FakeWrite()
     report = clean_broken(
-        db, read, write, library_root=root, limit=5, dry_run=False
+        db, read, write, library_root=root, limit=5, dry_run=False,
     )
     assert report["broken"]
+    assert report["files_deleted"] == 1
     assert write.deleted == [("broken", True)]
     assert not default.exists()
     assert not version.exists()
@@ -135,6 +136,66 @@ def test_broken_keeps_default_if_another_live_release(tmp_path):
     assert report["broken"]
     assert default.exists()
     assert not version.exists()
+
+
+def test_broken_deletes_downloaded_file_and_strm(tmp_path):
+    db, root, _asset, default, version, _release_id = seed_movie(tmp_path)
+    write = FakeWrite()
+    report = clean_broken(
+        db, FakeRead(), write, library_root=root, limit=5, dry_run=False
+    )
+    assert write.deleted == [("broken", True)]
+    assert report["files_deleted"] == 1
+    assert not default.exists()
+    assert not version.exists()
+
+    conn = sqlite3.connect(db)
+    assert conn.execute(
+        "SELECT local_path FROM torrent_files"
+    ).fetchone()[0] is None
+    assert conn.execute(
+        "SELECT state FROM torrents WHERE info_hash='broken'"
+    ).fetchone()[0] == "removed"
+    conn.close()
+
+
+def test_broken_deletes_file_even_when_arr_has_copy(tmp_path):
+    db, root, _asset, default, version, _release_id = seed_movie(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO library_files(kind,tmdb,season,episode,path,size_bytes,source) "
+        "VALUES('movie',1,0,0,?,1000,'radarr')",
+        (str(tmp_path / "Arr.mkv"),),
+    )
+    conn.commit()
+    conn.close()
+    write = FakeWrite()
+    report = clean_broken(
+        db, FakeRead(), write, library_root=root, limit=5, dry_run=False
+    )
+    assert write.deleted == [("broken", True)]
+    assert report["files_deleted"] == 1
+    assert not default.exists()
+    assert not version.exists()
+
+
+def test_broken_deletes_episode_file_when_pack_is_available(tmp_path):
+    db, root, _asset, default, _version, _release_id = seed_movie(
+        tmp_path, alt=True
+    )
+    write = FakeWrite()
+    report = clean_broken(
+        db, FakeRead(), write, library_root=root, limit=5, dry_run=False
+    )
+    assert write.deleted == [("broken", True)]
+    assert report["files_deleted"] == 1
+    # Con el pack vivo se conserva el .strm principal.
+    assert default.exists()
+    conn = sqlite3.connect(db)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM releases WHERE health='alive'"
+    ).fetchone()[0] == 1
+    conn.close()
 
 
 def test_working_tracker_does_nothing(tmp_path):
@@ -209,7 +270,7 @@ def test_pack_removed_cleans_all_episode_strm(tmp_path):
     conn.close()
     paths = [write_strm(root, asset) for asset in assets]
     report = clean_broken(
-        db, FakeRead(), FakeWrite(), library_root=root, limit=5, dry_run=False
+        db, FakeRead(), FakeWrite(), library_root=root, limit=5, dry_run=False,
     )
     assert report["broken"]
     assert all(not path.exists() for path in paths)

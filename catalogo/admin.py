@@ -25,6 +25,7 @@ from .bridge import bridge_downloads
 from .broken import clean_broken
 from .bulk_sync import sync_sources
 from .config import Config
+from .dead import clean_dead
 from .evict import evict_completed
 from .health_worker import run as health_run
 from .jackett import JackettClient, JackettError
@@ -2213,6 +2214,20 @@ def job_cleanup_leases(ctx: JobContext) -> dict[str, Any]:
     return {"removed": removed}
 
 
+def job_clean_dead(ctx: JobContext) -> dict[str, Any]:
+    ctx.report("buscando fuentes confirmadas muertas", progress=0.1)
+    params = ctx.params
+    return clean_dead(
+        str(ctx.config.db_path),
+        _qb_read(ctx.config),
+        _qb_write(ctx.config),
+        out_dir=str(ctx.config.catalog_library),
+        older_hours=_int(params.get("older_hours"), 24),
+        limit=_int(params.get("limit"), 10),
+        dry_run=not _bool(params.get("execute"), False),
+    )
+
+
 def job_worker_cycle(ctx: JobContext) -> dict[str, Any]:
     """Ciclo equivalente a `catalogo worker --once`.
 
@@ -2380,6 +2395,8 @@ JOB_HANDLERS = {
     "fallback-sweep": job_fallback_sweep,
     "qbit-limits": job_limits,
     "cleanup-leases": job_cleanup_leases,
+    "clean-broken": job_clean_broken,
+    "clean-dead": job_clean_dead,
     "worker-cycle": job_worker_cycle,
     "bridge": job_bridge,
     "restore-strm": job_restore_strm,

@@ -182,9 +182,17 @@ tod qbit-limits
   no perder la única copia. Se ajusta en **Configuración → Trackers y Siembra**.
 - Públicos: sin compromiso de seed, pero la retención hasta la biblioteca
   sigue aplicando.
-- `evict`, `reseed`, `abandon` y `clean-broken` ya no se ejecutan en el ciclo
-  automático: el borrado pertenece a qBittorrent (`move-completed` sigue activo
-  para mover descargas completadas al archivo sin dejar de sembrar).
+- `evict`, `reseed` y `abandon` no se ejecutan en el ciclo automático: el borrado
+  de descargas completas o parciales pertenece a qBittorrent (`move-completed`
+  sigue activo para mover descargas completadas al archivo sin dejar de sembrar).
+- Sí se limpian automáticamente las fuentes **confirmadas muertas**:
+  `clean-broken` (error definitivo del tracker) y `clean-dead` (health `dead`
+  confirmado por el chequeo de salud, con 24 h de margen). Ambas tareas son
+  diarias, respetan sesiones y siembras activas y podan los `.strm` huérfanos.
+- `clean-broken` borra el torrent y sus datos en qBittorrent cuando el
+  tracker confirma que el release ya no existe. Se asume que el fichero ya está
+  copiado en Radarr/Sonarr. El `.strm` principal se retira solo si no queda
+  otra fuente viva; las versiones del release muerto siempre se retiran.
 
 ```bash
 tod policies

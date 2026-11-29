@@ -89,6 +89,18 @@ DEFAULT_TASKS: tuple[TaskSpec, ...] = (
         params={"prune": True, "min_seeders": 1},
     ),
     TaskSpec(
+        "clean-broken", "Limpiar torrents rotos", "clean-broken",
+        "Borra torrents con error definitivo del tracker confirmado.",
+        schedule="daily", at="05:10",
+        params={"limit": 10, "execute": True},
+    ),
+    TaskSpec(
+        "clean-dead", "Limpiar fuentes muertas", "clean-dead",
+        "Borra releases confirmados muertos por el chequeo de salud.",
+        schedule="daily", at="05:15",
+        params={"limit": 10, "older_hours": 24, "execute": True},
+    ),
+    TaskSpec(
         "backfill", "Búsqueda histórica", "backfill",
         "Lote semanal de títulos antiguos pendientes.",
         schedule="weekly", weekday=6, at="03:00",
