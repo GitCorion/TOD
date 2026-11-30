@@ -406,7 +406,7 @@ def stream_torrent_file(
                 piece_wait_ms=waited_ms,
                 source=metric_source,
                 qbit_calls=getattr(cache, "calls", 0),
-                stall=sent < length,
+                stall=sent == 0 or waited_ms > 1000,
             )
         except Exception:
             pass

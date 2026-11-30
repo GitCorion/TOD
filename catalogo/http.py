@@ -1670,7 +1670,9 @@ def serve_local_file(handler: BaseHTTPRequestHandler, path: str, *,
                 piece_wait_ms=0,
                 source=metric_source,
                 qbit_calls=0,
-                stall=sent < length,
+                # Un cliente puede cerrar un rango grande antes de terminarlo
+                # (ffmpeg lee solo lo que necesita): eso no es un corte.
+                stall=sent == 0,
             )
         except Exception:
             pass
