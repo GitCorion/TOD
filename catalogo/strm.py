@@ -877,6 +877,86 @@ def refresh_direct_strm(
     return {"enabled": True, "refreshed": refreshes, "errors": errors}
 
 
+def prune_release_variant(
+    db_path: Path | str,
+    out_dir: Path | str | None,
+    release_id: int,
+    *,
+    key: str | None = None,
+) -> list[str]:
+    """Retira el `.strm` de una versión concreta, sin tocar el principal.
+
+    Se llama en cuanto un release pasa a ``dead``: si se deja el acceso,
+    Jellyfin sigue ofreciéndolo como versión alternativa y Medusa lo elige,
+    aunque TOD ya avise de que la fuente no está disponible.
+    """
+    if out_dir is None:
+        try:
+            out_dir = Config.load().catalog_library
+        except Exception:
+            return []
+    root = Path(out_dir)
+    if not root.is_dir():
+        return []
+    wanted = int(release_id)
+    with closing(connect(db_path)) as conn:
+        asset = None
+        if key:
+            asset = conn.execute(
+                "SELECT * FROM media_items WHERE key = ? OR media_id = ? LIMIT 1",
+                (key, key),
+            ).fetchone()
+        if asset is None:
+            asset = conn.execute(
+                "SELECT m.* FROM media_items m JOIN releases r ON r.asset_id = m.id "
+                "WHERE r.id = ? LIMIT 1",
+                (wanted,),
+            ).fetchone()
+
+    directories: set[Path] = set()
+    default: Path | None = None
+    if asset is not None:
+        default = strm_path(root, dict(asset))
+        directories.add(default.parent)
+        if str(asset["kind"] or "") == "series":
+            # Un pack puede tener variantes en varios episodios de la temporada.
+            directories.add(default.parent.parent)
+    if not directories:
+        return []
+
+    removed: list[str] = []
+    for directory in directories:
+        if not directory.is_dir():
+            continue
+        for path in directory.glob("*.strm"):
+            if default is not None and path == default:
+                continue
+            try:
+                _found_key, found_release = strm_identity(db_path, path)
+            except Exception:
+                continue
+            if found_release is None or int(found_release) != wanted:
+                continue
+            try:
+                path.unlink()
+                removed.append(str(path))
+            except OSError:
+                continue
+    if removed:
+        try:
+            from . import strm_inventory
+            strm_inventory.invalidate(root)
+        except Exception:
+            pass
+        try:
+            config = Config.load()
+            from .jellyfin import notify_updated
+            notify_updated(config, removed)
+        except Exception:
+            pass
+    return removed
+
+
 def prune_key(
     db_path: Path | str, out_dir: Path | str, key: str
 ) -> list[str]:

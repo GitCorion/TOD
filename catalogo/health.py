@@ -156,6 +156,12 @@ def apply_health(
             (release_id,),
         ).fetchone()
         conn.commit()
+    if status == "dead":
+        try:
+            from .strm import prune_release_variant
+            prune_release_variant(db_path, None, int(release_id))
+        except Exception:
+            pass
     return dict(row) if row else {}
 
 

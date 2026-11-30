@@ -172,6 +172,11 @@ def clean_broken(
                     "WHERE id = ?",
                     (current.isoformat(), release_id),
                 )
+                try:
+                    from .strm import prune_release_variant
+                    prune_release_variant(db_path, out_dir, release_id)
+                except Exception:
+                    pass
             conn.execute(
                 "UPDATE torrents SET state = 'removed', qbit_state = 'removed', "
                 "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') "

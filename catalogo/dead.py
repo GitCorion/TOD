@@ -263,7 +263,7 @@ def clean_dead(
             conn.commit()
 
     if not dry_run and out_dir:
-        from .strm import prune_unplayable_keys
+        from .strm import prune_release_variant, prune_unplayable_keys
 
         try:
             report["strm_removed"] = prune_unplayable_keys(
@@ -271,4 +271,16 @@ def clean_dead(
             )
         except Exception as exc:
             report["errors"].append(f"strm: {str(exc)[:150]}")
+        # Un release muerto con hermano vivo no se borra de la base, pero su
+        # acceso .strm tampoco debe seguir ofreciéndose en Jellyfin.
+        for item in skipped:
+            try:
+                report["strm_removed"].extend(
+                    prune_release_variant(
+                        db_path, out_dir, int(item["release_id"]),
+                        key=item.get("key"),
+                    )
+                )
+            except Exception as exc:
+                report["errors"].append(f"strm: {str(exc)[:150]}")
     return report

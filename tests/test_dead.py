@@ -217,3 +217,34 @@ def test_jobs_and_schedule_are_registered():
     assert "clean-dead" in JOB_HANDLERS
     names = {task.name for task in scheduler.DEFAULT_TASKS}
     assert {"clean-broken", "clean-dead"} <= names
+
+
+def test_prune_release_variant_keeps_main_strm(tmp_path):
+    from catalogo.strm import prune_release_variant
+
+    db = tmp_path / "catalogo.db"
+    init_db(db, MIGRATIONS)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO media_items(key,media_id,kind,tmdb,title,year) "
+        "VALUES('movie:tmdb:77','movie:tmdb:77','movie',77,'Prueba',2024)"
+    )
+    aid = conn.execute("SELECT id FROM media_items WHERE key='movie:tmdb:77'").fetchone()[0]
+    conn.executemany(
+        "INSERT INTO releases(asset_id,tracker,title,health,seeders) VALUES(?,?,?,?,?)",
+        [(aid, "T", "Principal", "alive", 5), (aid, "T", "Muerta", "dead", 5)],
+    )
+    conn.commit()
+    conn.close()
+
+    folder = tmp_path / "movies" / "Prueba (2024)"
+    folder.mkdir(parents=True)
+    main = folder / "Prueba (2024).strm"
+    variant = folder / "Prueba (2024) - Muerta.strm"
+    main.write_text("http://127.0.0.1:8773/play?key=movie%3Atmdb%3A77\n")
+    variant.write_text("http://127.0.0.1:8773/play?key=movie%3Atmdb%3A77&release=2\n")
+
+    removed = prune_release_variant(str(db), str(tmp_path), 2)
+    assert len(removed) == 1
+    assert not variant.exists()
+    assert main.exists()

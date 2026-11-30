@@ -207,6 +207,14 @@ def _mark_release_dead(
         )
         conn.commit()
 
+    # Retirar el acceso publicado en cuanto la fuente se confirma muerta.
+    # Si no, Jellyfin sigue ofreciendo esa versión y Medusa la vuelve a elegir.
+    try:
+        from .strm import prune_release_variant
+        prune_release_variant(db_path, None, int(release_id))
+    except Exception:
+        pass
+
 
 def info_hash(torrent_bytes: bytes) -> str:
     info = info_dict_bytes(torrent_bytes)
