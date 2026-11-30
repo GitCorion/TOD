@@ -1148,6 +1148,22 @@ def asset_status(
         selection = dict(selection)
         selection["matched_release_id"] = int(release_id)
         selection["reason"] = "manual"
+    # Una versión fijada que está muerta/blocked no puede quedarse en COLD
+    # esperando piezas para siempre: se anuncia UNAVAILABLE con su id y se
+    # entregan las alternativas para que Medusa ofrezca otra sin arrastrar
+    # el overlay.
+    pinned_bad = release_id is not None and (
+        (release is not None and str(release["health"] or "").casefold()
+         in ("dead", "stale", "blocked"))
+        or (resolution is not None and resolution.source == "unavailable")
+    )
+    if pinned_bad:
+        result["state"] = "UNAVAILABLE"
+        result["playback_state"] = "unavailable"
+        result["stream_ready"] = False
+        result["release_id"] = int(release_id)
+        result["reason"] = "release_dead"
+        result["waiting_reason"] = "unavailable"
     result["versions"] = versions
     result["recommended_release_id"] = recommended_release_id
     result["selection"] = selection

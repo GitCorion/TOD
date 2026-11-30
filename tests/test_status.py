@@ -615,3 +615,37 @@ def test_startup_metrics_reset_after_a_long_gap(tmp_path):
     status = asset_status(db, "movie:tmdb:1", qbit=None, now=now)
     assert status["prepare_ms"] == 1500
     assert status["first_byte_ms"] == 1800
+
+
+def test_explicit_dead_release_is_unavailable_with_alternatives(tmp_path):
+    from catalogo.db import init_db
+    from catalogo.status import asset_status
+
+    db = tmp_path / "catalogo.db"
+    init_db(db, MIGRATIONS)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO media_items(key,media_id,kind,tmdb,title,year) "
+        "VALUES('movie:tmdb:9','movie:tmdb:9','movie',9,'Muerta',2024)"
+    )
+    aid = conn.execute("SELECT id FROM media_items WHERE key='movie:tmdb:9'").fetchone()[0]
+    conn.executemany(
+        "INSERT INTO releases(asset_id,tracker,title,quality,codec,audio,size_bytes,"
+        "health,seeders,source,privacy) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (aid, "T", "Muerta 1080p", "1080p", "h264", "castellano", 1000,
+             "dead", 10, "prowlarr", "private"),
+            (aid, "T", "Viva 1080p", "1080p", "h264", "castellano", 1000,
+             "alive", 10, "prowlarr", "private"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    status = asset_status(str(db), "movie:tmdb:9", release_id=1, qbit=None)
+    assert status["state"] == "UNAVAILABLE"
+    assert status["playback_state"] == "unavailable"
+    assert status["release_id"] == 1
+    assert status["reason"] == "release_dead"
+    assert status["stream_ready"] is False
+    assert status["recommended_release_id"] == 2
