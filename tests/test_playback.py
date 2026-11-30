@@ -271,3 +271,26 @@ def test_api_now_and_detail(tmp_path):
     with pytest.raises(WebError) as method:
         api_playback.handle(app, ["playback", "now"], {}, {}, mutate=True)
     assert method.value.status == 405
+
+
+def test_detail_exposes_selected_release_and_stream_samples(tmp_path):
+    from catalogo import stream_metrics
+
+    db, _asset_id, release_id = seed(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "UPDATE stream_leases SET release_id=? WHERE media_id=?",
+        (release_id, "movie:tmdb:1"),
+    )
+    conn.commit()
+    conn.close()
+    stream_metrics.clear()
+    stream_metrics.record(
+        key="movie:tmdb:1", release_id=release_id, start=0, end=999,
+        bytes_sent=1000, duration_ms=100, piece_wait_ms=0,
+        source="library", qbit_calls=0,
+    )
+    data = detail_payload(db, "movie:tmdb:1", jellyfin_sessions=[])
+    assert data["selected_release_id"] == release_id
+    assert data["playback_route"] == "proxy_tod"
+    assert data["stream_samples"][0]["release_id"] == release_id

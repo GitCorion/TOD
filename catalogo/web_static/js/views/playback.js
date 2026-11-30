@@ -3,16 +3,41 @@ import { esc, fmtBytes, fmtDate, fmtRelative } from '../format.js';
 import { eventLabel } from '../labels.js';
 import { navigate } from '../router.js';
 import {
-  logRows, metricRows, outcomeLabel, progressLine, sessionChip, sourceLabel, timelineHtml,
+  logRows, metricRows, outcomeLabel, progressLine, sessionChip, sourceLabel,
+  streamSamplesHtml, timelineHtml,
 } from '../playback_ui.js';
 import { $, empty, icon, setHeader, thumb } from '../ui.js';
 
 let detailTimer = null;
 let logsTimer = null;
+let lastDetail = null;
+let timerGeneration = 0;
 
 function stopTimers() {
-  if (detailTimer) { clearInterval(detailTimer); detailTimer = null; }
+  timerGeneration += 1;
+  if (detailTimer) { clearTimeout(detailTimer); detailTimer = null; }
   if (logsTimer) { clearInterval(logsTimer); logsTimer = null; }
+  lastDetail = null;
+}
+
+/** Actualiza solo lo que cambió: así no se pierden los <details> abiertos ni el scroll. */
+function updateBody(data) {
+  const current = $('#playbackBody');
+  if (!current) return;
+  if (!current.querySelector('#playbackFlow')) {
+    current.innerHTML = bodyHtml(data);
+    return;
+  }
+  const template = document.createElement('template');
+  template.innerHTML = bodyHtml(data);
+  for (const id of [
+    'playbackSummary', 'playbackStart', 'playbackLive', 'playbackFlow',
+    'playbackSessions', 'playbackEvents', 'playbackFailures',
+  ]) {
+    const next = template.content.querySelector(`#${id}`);
+    const old = current.querySelector(`#${id}`);
+    if (next && old && next.innerHTML !== old.innerHTML) old.innerHTML = next.innerHTML;
+  }
 }
 
 function detailUrl(key, level = '', q = '') {
@@ -63,7 +88,10 @@ function sessionsHtml(data) {
   const rows = [
     ...sessions.map((session) => ({
       session: session.session_id, ip: session.remote, agent: session.client,
-      seen: session.last_activity, extra: session.item_name || '', kind: 'Jellyfin', result: '—',
+      seen: session.last_activity, extra: session.item_name || '', kind: 'Jellyfin',
+      result: session.position?.rate !== null && session.position?.rate !== undefined
+        ? `${session.position.rate}× · ${session.position.stalls} parones`
+        : '—',
     })),
     ...leases.map((lease) => ({
       session: lease.session_id, ip: lease.client_ip, agent: lease.user_agent,
@@ -104,7 +132,7 @@ function bodyHtml(data) {
   }
   const noDetection = data.jellyfin_detection === false;
   return `
-    <div class="panel section" style="margin-top:0">
+    <div class="panel section" id="playbackSummary" style="margin-top:0">
       <div class="panel-body">
         <div class="row" style="gap:12px;flex-wrap:nowrap">
           ${thumb(data.poster_path, data.title)}
@@ -117,13 +145,14 @@ function bodyHtml(data) {
             </div>
             ${noDetection ? `<div class="tiny faint" style="margin-top:4px">Sin datos de Jellyfin: la sesión se infiere de los leases activos.</div>` : ''}
             ${data.playback_note ? `<div class="tiny faint" style="margin-top:4px">${esc(data.playback_note)}</div>` : ''}
+            ${data.selected_release_id ? `<div class="tiny faint" style="margin-top:4px">Versión servida: <span class="mono">#${data.selected_release_id}</span>${data.status?.selection ? ` · ${esc(data.status.selection.reason || '—')}` : ''}${data.status?.recommended_release_id && data.status.recommended_release_id !== data.selected_release_id ? ` · recomendada #${data.status.recommended_release_id}` : ''}</div>` : ''}
           </div>
         </div>
       </div>
     </div>
 
     <div class="grid grid-2 section">
-      <div class="panel flush">
+      <div class="panel flush" id="playbackStart">
         <div class="panel-head"><h2>${icon('play', 'sm')} Cómo arrancó</h2></div>
         <div class="panel-body" style="padding-top:6px">
           ${timelineHtml(data.timeline)}
@@ -131,7 +160,7 @@ function bodyHtml(data) {
           <div class="tiny faint">Actualizado ${esc(fmtRelative(data.generated_at))}${data.qbit_error ? ` · qBittorrent: ${esc(data.qbit_error)}` : ''}</div>
         </div>
       </div>
-      <div class="panel flush">
+      <div class="panel flush" id="playbackLive">
         <div class="panel-head"><h2>Estado en vivo</h2></div>
         <div class="panel-body" style="padding-top:6px">
           ${metrics.length ? metrics.map(([label, value]) => `<div class="kv"><span>${esc(label)}</span><span class="mono">${esc(value)}</span></div>`).join('') : '<p class="muted tiny">Sin estado disponible.</p>'}
@@ -139,17 +168,22 @@ function bodyHtml(data) {
       </div>
     </div>
 
-    <div class="panel flush section">
+    <div class="panel flush section" id="playbackFlow">
+      <div class="panel-head"><h2>Flujo de vídeo (últimos 60 s)</h2></div>
+      <div class="panel-body" style="padding-top:6px">${streamSamplesHtml(data.stream_samples, data.playback_route)}</div>
+    </div>
+
+    <div class="panel flush section" id="playbackSessions">
       <div class="panel-head"><h2>Sesiones e intentos</h2>${data.jellyfin_error ? `<span class="right tiny faint">Jellyfin: ${esc(data.jellyfin_error)}</span>` : ''}</div>
       <div class="panel-body" style="padding:0">${sessionsHtml(data)}</div>
     </div>
 
     <div class="grid grid-2 section">
-      <div class="panel flush">
+      <div class="panel flush" id="playbackEvents">
         <div class="panel-head"><h2>Eventos del título</h2></div>
         <div class="panel-body" style="padding:0">${eventsHtml(data.events)}</div>
       </div>
-      <div class="panel flush">
+      <div class="panel flush" id="playbackFailures">
         <div class="panel-head"><h2>Fallos del guard</h2></div>
         <div class="panel-body" style="padding:0">${failuresHtml(data.stream_failures)}</div>
       </div>
@@ -184,18 +218,29 @@ function logsHtml(data, level, q) {
   </div>`;
 }
 
-function startTimers(key, level, q) {
+function startTimers(key, level, q, firstData = null) {
   stopTimers();
-  detailTimer = setInterval(async () => {
-    const body = $('#playbackBody');
-    if (!body) { stopTimers(); return; }
-    if (document.hidden) return;
-    try {
-      const data = await api(detailUrl(key));
-      const current = $('#playbackBody');
-      if (current) current.innerHTML = bodyHtml(data);
-    } catch (_) { /* polling no debe romper la vista */ }
-  }, 5000);
+  lastDetail = firstData;
+  // 2 s mientras hay reproducción (un tirón de 2 s debe verse), 5 s en reposo.
+  const scheduleDetail = () => {
+    const generation = timerGeneration;
+    const active = lastDetail && ['playing', 'preparing'].includes(lastDetail.activity);
+    detailTimer = setTimeout(async () => {
+      detailTimer = null;
+      if (generation !== timerGeneration) return;
+      if (!$('#playbackBody')) { stopTimers(); return; }
+      if (!document.hidden) {
+        try {
+          const data = await api(detailUrl(key));
+          if (generation !== timerGeneration) return;
+          lastDetail = data;
+          updateBody(data);
+        } catch (_) { /* polling no debe romper la vista */ }
+      }
+      if (generation === timerGeneration) scheduleDetail();
+    }, active ? 2000 : 5000);
+  };
+  scheduleDetail();
 
   const syncLogs = () => {
     if (logsTimer) clearInterval(logsTimer);
@@ -259,5 +304,5 @@ export async function renderPlayback({ query, signal }) {
   $('#view').innerHTML = `
     <div id="playbackBody">${bodyHtml(data)}</div>
     <div class="section">${logsHtml(data, level, q)}</div>`;
-  startTimers(key, level, q);
+  startTimers(key, level, q, data);
 }

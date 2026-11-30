@@ -11,6 +11,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from . import stream_metrics
 from .db import connect
 from .status import asset_status
 
@@ -287,9 +288,16 @@ def _asset_identity(conn: Any, key: str) -> dict[str, Any] | None:
     }
 
 
-def _status_for(db_path: str, key: str, qbit: Any | None) -> dict[str, Any]:
+def _status_for(
+    db_path: str,
+    key: str,
+    qbit: Any | None,
+    release_id: int | None = None,
+) -> dict[str, Any]:
     try:
-        return asset_status(db_path, key, qbit=qbit) or {"error": "sin_estado"}
+        return asset_status(
+            db_path, key, release_id=release_id, qbit=qbit
+        ) or {"error": "sin_estado"}
     except Exception as exc:
         return {"error": str(exc)[:200]}
 
@@ -386,17 +394,25 @@ def _session_briefs(
         if session_key != key:
             continue
         play_state = session.get("PlayState") or {}
+        session_id = str(
+            session.get("Id") or session.get("DeviceId") or ""
+        )
+        position_ticks = int(play_state.get("PositionTicks") or 0)
+        paused = bool(play_state.get("IsPaused"))
+        if session_id:
+            stream_metrics.record_position(session_id, position_ticks, paused)
         briefs.append(
             {
-                "session_id": session.get("Id") or session.get("DeviceId"),
+                "session_id": session_id,
                 "user": (session.get("User") or {}).get("Username"),
                 "client": session.get("Client"),
                 "device": session.get("DeviceName"),
                 "remote": session.get("RemoteEndPoint"),
                 "item_name": item.get("Name"),
-                "position_ticks": play_state.get("PositionTicks"),
-                "is_paused": play_state.get("IsPaused"),
+                "position_ticks": position_ticks,
+                "is_paused": paused,
                 "last_activity": session.get("LastActivityDate"),
+                "position": stream_metrics.position_stats(session_id),
             }
         )
     return briefs
@@ -526,7 +542,38 @@ def detail_payload(
             ).fetchall()
         ]
 
-    status = _status_for(db_path, key, _SnapshotQbit(qbit) if qbit is not None else None)
+    # La versión realmente servida la saben el lease y la intención, no el
+    # puntero por defecto. Sin esto el panel podía mostrar el buffer de otra
+    # versión distinta de la que estaba viendo Medusa.
+    selected_release_id = next(
+        (
+            int(row["release_id"]) for row in lease_rows
+            if row.get("release_id") is not None
+        ),
+        None,
+    )
+    if selected_release_id is None:
+        selected_release_id = next(
+            (
+                int(intent["release_id"]) for intent in intents
+                if intent.get("release_id") is not None
+            ),
+            None,
+        )
+    status = _status_for(
+        db_path, key,
+        _SnapshotQbit(qbit) if qbit is not None else None,
+        release_id=selected_release_id,
+    )
+    samples = stream_metrics.recent(key, seconds=60)
+    if samples:
+        playback_route = "proxy_tod"
+    elif session_state["activity"] == "playing" and status.get("source") in (
+        "library", "local_seed"
+    ):
+        playback_route = "direct_local_o_transcode"
+    else:
+        playback_route = "desconocida"
     playback_file = None
     file_id = status.get("file_id")
     if file_id:
@@ -557,6 +604,9 @@ def detail_payload(
         **session_state,
         "playback_file": playback_file,
         "playback_note": note,
+        "selected_release_id": selected_release_id,
+        "playback_route": playback_route,
+        "stream_samples": samples,
         "status": status,
         "timeline": _timeline(status, intents),
         "leases": leases,

@@ -169,9 +169,18 @@ class PieceStateCache:
         self.refresh_interval = refresh_interval
         self.states: list[int] = []
         self.updated_at = 0.0
+        self.calls = 0
 
     def refresh(self) -> list[int]:
+        # Contamos las consultas reales al cliente: la caché compartida puede
+        # devolver el array sin llamar a qBittorrent.
+        before = getattr(self.qbit, "calls", None)
         self.states = _shared_piece_states(self.qbit, self.info_hash)
+        after = getattr(self.qbit, "calls", None)
+        if isinstance(before, int) and isinstance(after, int):
+            self.calls += max(0, after - before)
+        else:
+            self.calls += 1
         self.updated_at = time.monotonic()
         return self.states
 
@@ -232,6 +241,9 @@ def stream_torrent_file(
     timeout: float = DEFAULT_TIMEOUT,
     buffer_bytes: int = BUFFER,
     on_first_byte: Callable[[], None] | None = None,
+    metric_key: str | None = None,
+    metric_release_id: int | None = None,
+    metric_source: str = "torrent",
 ) -> None:
     files = qbit.files(info_hash)
     item = file_entry(files, file_index)
@@ -344,6 +356,9 @@ def stream_torrent_file(
 
     first_byte_sent = False
     chunk_timeout = max(timeout, STREAM_CHUNK_TIMEOUT) if timeout >= DEFAULT_TIMEOUT else timeout
+    started_at = time.monotonic()
+    waited_ms = 0.0
+    sent = 0
     with path.open("rb") as fh:
         pos = start
         while pos <= end:
@@ -351,9 +366,12 @@ def stream_torrent_file(
             # frente de descarga. Bloques de 1 MB aunque las piezas sean más
             # pequeñas; `cache.wait` cubre todas las piezas del bloque.
             chunk = min(CHUNK, end - pos + 1)
-            if not cache.wait(
+            wait_started = time.monotonic()
+            ready = cache.wait(
                 offset + pos, chunk, piece_size, timeout=chunk_timeout,
-            ):
+            )
+            waited_ms += (time.monotonic() - wait_started) * 1000
+            if not ready:
                 # Ya se enviaron headers: cortamos para no mentir.
                 break
             fh.seek(pos)
@@ -371,4 +389,24 @@ def stream_torrent_file(
                         on_first_byte()
                     except Exception:
                         pass
+            sent += len(data)
             pos += len(data)
+
+    if metric_key:
+        try:
+            from . import stream_metrics
+
+            stream_metrics.record(
+                key=metric_key,
+                release_id=metric_release_id,
+                start=start,
+                end=end,
+                bytes_sent=sent,
+                duration_ms=(time.monotonic() - started_at) * 1000,
+                piece_wait_ms=waited_ms,
+                source=metric_source,
+                qbit_calls=getattr(cache, "calls", 0),
+                stall=sent < length,
+            )
+        except Exception:
+            pass

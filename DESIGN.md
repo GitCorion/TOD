@@ -180,7 +180,12 @@ Son pantallas de operación; comparten el sistema y no se reinventan.
   cola de descargas, Radarr/Sonarr y últimas tareas.
 - **Reproducción:** vista `#/playback` para depurar. Muestra la línea de
   tiempo del arranque (petición → preparación → primer byte → cambio de fuente),
-  el estado vivo (buffer, velocidad, fuente, swarm), sesiones y leases, eventos,
+  el estado vivo (buffer, velocidad, fuente, swarm), la versión realmente servida
+  frente a la recomendada, y el **flujo de vídeo de los últimos 60 s** (bytes/s,
+  rango, espera de piezas, consultas a qBittorrent y cortes), con la ruta
+  inferida: proxy de TOD o fichero directo/transcode de Jellyfin. Las muestras
+  son telemetría en memoria, no se escriben en la base de datos; el sondeo baja
+  a 2 s mientras hay sesión activa. También muestra sesiones y leases, eventos,
   fallos del guard y registros filtrados por clave, hash y release. El resumen se
   expande en Inicio; la vista completa es una ruta separada, sin entrada nueva en
   la barra lateral.

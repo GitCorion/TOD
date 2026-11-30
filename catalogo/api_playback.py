@@ -110,6 +110,8 @@ def handle(
             needles.append(str(status["info_hash"]))
         if status.get("release_id"):
             needles.append(str(status["release_id"]))
+        if data.get("selected_release_id"):
+            needles.append(str(data["selected_release_id"]))
         level = str(params.get("level") or "").strip().upper()
         extra_q = str(params.get("q") or "").strip()
         data["logs"] = log.recent_logs(

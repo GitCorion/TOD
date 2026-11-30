@@ -142,6 +142,48 @@ export function timelineHtml(timeline) {
   return `${header}<ol class="playback-steps">${items}</ol>`;
 }
 
+const ROUTE_LABELS = {
+  proxy_tod: ['TOD proxya los bytes', 'ok'],
+  direct_local_o_transcode: ['Sin peticiones a TOD: fichero directo o transcode de Jellyfin', 'warn'],
+  desconocida: ['Sin datos para decidir la ruta', 'muted'],
+};
+
+export function streamSamplesHtml(samples = [], route = 'desconocida') {
+  const [routeLabel, routeTone] = ROUTE_LABELS[route] || ROUTE_LABELS.desconocida;
+  if (!samples.length) {
+    return `<div class="kv"><span>Ruta</span><span>${chip(routeLabel, routeTone)}</span></div>
+      <p class="muted tiny" style="margin:8px 0 0">Sin peticiones de vídeo en los últimos 60 s. Si la película está en curso y no aparecen muestras, Jellyfin está sirviendo el fichero por su cuenta (directo o transcode).</p>`;
+  }
+  const first = samples[0];
+  const last = samples[samples.length - 1];
+  const seconds = Math.max(0.001, (Date.parse(last.ts) - Date.parse(first.ts)) / 1000);
+  const bytes = samples.reduce((sum, item) => sum + (Number(item.bytes_sent) || 0), 0);
+  const waited = Math.max(...samples.map((item) => Number(item.piece_wait_ms) || 0));
+  const stalls = samples.filter((item) => item.stall).length;
+  const calls = samples.reduce((sum, item) => sum + (Number(item.qbit_calls) || 0), 0);
+  const rows = samples.slice(-12).reverse().map((item) => `<tr>
+    <td data-label="Hora" class="nowrap">${esc(fmtRelative(item.ts))}</td>
+    <td data-label="Origen">${esc(item.source || '—')}</td>
+    <td data-label="Rango" class="mono tiny">${Number(item.start || 0).toLocaleString()}–${Number(item.end || 0).toLocaleString()}</td>
+    <td data-label="Enviado">${esc(fmtBytes(item.bytes_sent))}</td>
+    <td data-label="Duración">${Math.round(Number(item.duration_ms) || 0)} ms</td>
+    <td data-label="Espera">${Math.round(Number(item.piece_wait_ms) || 0)} ms</td>
+    <td data-label="qBit">${Number(item.qbit_calls) || 0}</td>
+    <td data-label="Corte">${item.stall ? chip('sí', 'warn') : '—'}</td>
+  </tr>`).join('');
+  return `<div class="kv"><span>Ruta</span><span>${chip(routeLabel, routeTone)}</span></div>
+    <div class="grid grid-2" style="gap:8px;margin:8px 0">
+      <div class="kv"><span>Flujo medio</span><span class="mono">${esc(fmtSpeed(bytes / seconds))}</span></div>
+      <div class="kv"><span>Bloques enviados</span><span class="mono">${samples.length}</span></div>
+      <div class="kv"><span>Máx. espera de piezas</span><span class="mono">${Math.round(waited)} ms</span></div>
+      <div class="kv"><span>Cortes / consultas qBit</span><span class="mono">${stalls} / ${calls}</span></div>
+    </div>
+    <div class="table-wrap"><table class="table--stack">
+      <thead><tr><th>Hora</th><th>Origen</th><th>Rango</th><th>Enviado</th><th>Duración</th><th>Espera</th><th>qBit</th><th>Corte</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+}
+
 export function logRows(items) {
   if (!items || !items.length) {
     return '<div class="pad muted tiny">No hay registros que coincidan con este título.</div>';

@@ -706,6 +706,9 @@ class PlayService:
             head=head,
             timeout=timeout,
             on_first_byte=on_first_byte,
+            metric_key=handle.get("media_id") or handle.get("key"),
+            metric_release_id=handle.get("release_id"),
+            metric_source="arr" if handle.get("source") == "arr" else "torrent",
         )
 
     def stream(

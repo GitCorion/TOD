@@ -866,7 +866,12 @@ class CatalogHandler(BaseHTTPRequestHandler):
             if not resolution.path:
                 return self._text(503, "sin ruta local", head=head)
             try:
-                return serve_local_file(self, resolution.path, head=head)
+                return serve_local_file(
+                    self, resolution.path, head=head,
+                    metric_key=resolution.key,
+                    metric_release_id=release_id or resolution.release_id,
+                    metric_source=resolution.source,
+                )
             except FileNotFoundError:
                 return self._text(404, "fichero no disponible", head=head)
 
@@ -1077,7 +1082,10 @@ class CatalogHandler(BaseHTTPRequestHandler):
                         continue
                     try:
                         return serve_local_file(
-                            self, candidate.path, head=head
+                            self, candidate.path, head=head,
+                            metric_key=candidate.key,
+                            metric_release_id=candidate_id,
+                            metric_source=candidate.source,
                         )
                     except FileNotFoundError:
                         errors.append(
@@ -1582,7 +1590,9 @@ def _etag_matches(header: str | None, etag: str) -> bool:
 
 
 def serve_local_file(handler: BaseHTTPRequestHandler, path: str, *,
-                     head: bool = False) -> None:
+                     head: bool = False, metric_key: str | None = None,
+                     metric_release_id: int | None = None,
+                     metric_source: str = "local") -> None:
     file_path = Path(path)
     stat = file_path.stat()
     size = stat.st_size
@@ -1628,6 +1638,8 @@ def serve_local_file(handler: BaseHTTPRequestHandler, path: str, *,
     if head or length == 0:
         return
 
+    started_at = time.monotonic()
+    sent = 0
     with file_path.open("rb") as fh:
         fh.seek(start)
         remaining = length
@@ -1639,7 +1651,27 @@ def serve_local_file(handler: BaseHTTPRequestHandler, path: str, *,
                 handler.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError):
                 break
+            sent += len(data)
             remaining -= len(data)
+
+    if metric_key:
+        try:
+            from . import stream_metrics
+
+            stream_metrics.record(
+                key=metric_key,
+                release_id=metric_release_id,
+                start=start,
+                end=end,
+                bytes_sent=sent,
+                duration_ms=(time.monotonic() - started_at) * 1000,
+                piece_wait_ms=0,
+                source=metric_source,
+                qbit_calls=0,
+                stall=sent < length,
+            )
+        except Exception:
+            pass
 
 
 def make_server(
