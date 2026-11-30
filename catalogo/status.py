@@ -1162,7 +1162,8 @@ def asset_status(
         result["playback_state"] = "unavailable"
         result["stream_ready"] = False
         result["release_id"] = int(release_id)
-        result["reason"] = "release_dead"
+        if result.get("reason") in (None, "requested_release", "target_invalid"):
+            result["reason"] = "release_dead"
         result["waiting_reason"] = "unavailable"
     result["versions"] = versions
     result["recommended_release_id"] = recommended_release_id
