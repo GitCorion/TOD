@@ -820,6 +820,29 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 )
             return self._json(200, info, head=head)
 
+        # El .strm principal (sin release) resuelve dinámicamente en CADA
+        # petición. Las capacidades del dispositivo eligen la mejor versión
+        # reproducible, pero NO se fija ningún pin persistente: mañana, con
+        # otro dispositivo o con otra fuente local, puede salir otra.
+        if (
+            parsed.path == "/play"
+            and release_id is None
+            and capabilities.profile_received
+        ):
+            try:
+                _, best_id, _ = asset_versions(
+                    self.db_path, key,
+                    max_width=max_width,
+                    supports_4k=supports_4k,
+                    supports_dv=supports_dv,
+                    capabilities=capabilities,
+                    with_selection=True,
+                )
+                if best_id is not None:
+                    release_id = int(best_id)
+            except Exception:
+                pass
+
         resolution = (
             self.resolver.resolve_release(key, release_id)
             if release_id is not None

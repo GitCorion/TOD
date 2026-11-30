@@ -1383,3 +1383,66 @@ def test_status_accepts_device_capabilities_and_returns_selection(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_play_main_strm_uses_device_capabilities_without_pinning(tmp_path):
+    import json as _json
+
+    db, content = build_db(tmp_path)
+    conn = sqlite3.connect(db)
+    asset_id = conn.execute(
+        "SELECT id FROM media_items WHERE key='movie:tmdb:1'"
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO releases(asset_id,tracker,title,quality,codec,size_bytes,"
+        "health,seeders,source,privacy) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (asset_id, "T", "Video 4K", "2160p", "hevc", 5_000_000_000,
+         "alive", 20, "prowlarr", "private"),
+    )
+    big_id = conn.execute(
+        "SELECT id FROM releases WHERE title='Video 4K'"
+    ).fetchone()[0]
+    # El .strm principal tiene un puntero manual a la 4K fría; con
+    # capacidades 1080p debe resolverse dinámicamente al fichero local.
+    conn.execute(
+        "INSERT INTO play_targets(asset_id,release_id,source_kind,note) "
+        "VALUES(?,?,?,?)",
+        (asset_id, big_id, "torrent", "manual"),
+    )
+    conn.commit()
+    conn.close()
+
+    server = make_server("127.0.0.1", 0, db)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        device = {
+            "max_width": 1920, "video_codecs": ["h264"],
+            "supports_4k": False, "supports_dv": False,
+            "supports_hdr10": False, "audio_codecs": ["aac"],
+            "audio_passthrough": "off", "preferred_audio": ["castellano"],
+            "max_bitrate_bps": 20_000_000,
+        }
+        path = "/play?" + urllib.parse.urlencode({
+            "key": "movie:tmdb:1",
+            "device": _json.dumps(device),
+        })
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        conn.request("GET", path, headers={"Range": "bytes=0-99"})
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        assert response.status == 206, body
+        assert body == content[:100]
+        # El puntero manual sigue intacto: no se ha fijado ninguna versión.
+        check = sqlite3.connect(db)
+        target = check.execute(
+            "SELECT release_id FROM play_targets WHERE asset_id=?", (asset_id,)
+        ).fetchone()
+        assert target[0] == big_id
+        check.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

@@ -951,7 +951,7 @@ def prune_release_variant(
         try:
             config = Config.load()
             from .jellyfin import notify_updated
-            notify_updated(config, removed)
+            notify_updated(config, removed, update_type="Deleted")
         except Exception:
             pass
     return removed
