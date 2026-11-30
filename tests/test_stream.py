@@ -322,3 +322,24 @@ def test_mkv_downloading_with_range_header_serves_206(tmp_path):
     assert handler.headers["Content-Range"] == f"bytes 0-{10 * MB - 1}/{10 * MB}"
 
 
+
+
+def test_stream_records_sample_with_metric_key(tmp_path):
+    from catalogo import stream_metrics
+
+    stream_metrics.clear()
+    movie = tmp_path / "movie.mkv"
+    movie.write_bytes(b"M" * (2 * MB))
+    files = [{"index": 0, "name": "movie.mkv", "size": 2 * MB}]
+    qbit = FakeQbit(files, [2, 2], piece_size=MB)
+    handler = FakeHandler()
+    stream_torrent_file(
+        handler, qbit, "hash", 0, 0, MB - 1,
+        roots=[str(tmp_path)], timeout=1,
+        metric_key="movie:tmdb:7", metric_release_id=77,
+    )
+    samples = stream_metrics.recent("movie:tmdb:7")
+    assert len(samples) == 1
+    assert samples[0]["release_id"] == 77
+    assert samples[0]["bytes_sent"] == MB
+    assert samples[0]["qbit_calls"] >= 1

@@ -675,6 +675,7 @@ class PlayService:
         head: bool = False,
         timeout: float = DEFAULT_TIMEOUT,
         intent_id: int | None = None,
+        metric_key: str | None = None,
     ) -> None:
         on_first_byte = None
         if intent_id is not None:
@@ -706,7 +707,7 @@ class PlayService:
             head=head,
             timeout=timeout,
             on_first_byte=on_first_byte,
-            metric_key=handle.get("media_id") or handle.get("key"),
+            metric_key=metric_key or handle.get("media_id") or handle.get("key"),
             metric_release_id=handle.get("release_id"),
             metric_source="arr" if handle.get("source") == "arr" else "torrent",
         )
@@ -729,6 +730,6 @@ class PlayService:
         )
         self.stream_prepared(
             handler, handle, start, end, head=head, timeout=timeout,
-            intent_id=intent_id,
+            intent_id=intent_id, metric_key=media_id,
         )
         return handle

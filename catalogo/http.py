@@ -937,6 +937,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 "save_path": resolution.save_path,
                 "release_id": None,
             }
+            handle["media_id"] = resolution.key
             try:
                 self.play_service.stream_prepared(
                     self, handle, start, end, intent_id=intent["id"]
@@ -1180,6 +1181,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                         f"auto_prepare={auto_prepare}",
                         flush=True,
                     )
+                    handle["media_id"] = resolution.key
                     self.play_service.stream_prepared(
                         self, handle, start, end, intent_id=intent["id"]
                     )
