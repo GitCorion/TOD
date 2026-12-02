@@ -31,6 +31,7 @@ Edita `.env` antes de arrancar:
 - `QBIT_USER` y, si ya la tienes, `QBIT_PASS`.
 - `PROWLARR_API_KEY`, `JACKETT_API_KEY`, `JELLYFIN_API_KEY`, `TMDB_API_KEY`.
   De Prowlarr y Jackett solo hace falta la clave del que uses.
+- `RD_API_KEY` y `RD_ENABLED=1` si usas Real-Debrid con 1fichier.
 
 ## Primera configuración
 

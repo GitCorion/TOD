@@ -14,6 +14,7 @@ const INTEGRATIONS = [
   { name: 'sonarr', label: 'Sonarr (solo lectura)', prefix: 'sonarr' },
   { name: 'trailarr', label: 'Trailarr', prefix: 'trailarr' },
   { name: 'tmdb', label: 'TMDB', prefix: 'tmdb' },
+  { name: 'real_debrid', label: 'Real-Debrid', prefix: 'real_debrid' },
 ];
 
 function attentionFor(attention, group) {
@@ -54,6 +55,10 @@ function field(item) {
     const max = item.maximum !== undefined ? `max="${item.maximum}"` : '';
     input = `<input id="set-${key}" class="input" type="number" step="${item.kind === 'float' ? '0.1' : '1'}"
       ${min} ${max} data-setting="${key}" value="${esc(item.value)}">`;
+  } else if (item.kind === 'bool') {
+    const on = ['1', 'true', 'yes', 'on', 'si', 'sí'].includes(String(item.value).toLowerCase());
+    input = `<label class="inline check"><input id="set-${key}" type="checkbox"
+      data-setting="${key}" ${on ? 'checked' : ''}> Activado</label>`;
   } else {
     input = `<input id="set-${key}" class="input" type="text"
       data-setting="${key}" value="${esc(item.value)}">`;
@@ -204,6 +209,9 @@ const CREATABLE_PATHS = new Set([
 function diskLine(item, key) {
   if (!item) return '';
   if (item.exists) {
+    if (!item.is_dir) {
+      return `<span class="tiny ${item.writable ? 'ok-text' : 'warn-text'}">${item.writable ? 'Fichero, accesible' : 'Fichero, sin permisos'}</span>`;
+    }
     const state = item.is_dir
       ? (item.writable ? 'Directorio, escribible' : 'Directorio, sin escritura')
       : 'No es un directorio';
@@ -414,7 +422,7 @@ export async function renderSettings({ signal, query } = {}) {
 
 
     <div class="section" id="settings-integrations">
-      <div class="panel-head"><h2>${sectionDot(attention, 'integraciones')}Conexiones</h2><span class="right tiny faint settings-hint">Prowlarr, Jackett, qBittorrent, Jellyfin, Radarr/Sonarr, Trailarr</span></div>
+      <div class="panel-head"><h2>${sectionDot(attention, 'integraciones')}Conexiones</h2><span class="right tiny faint settings-hint">Prowlarr, Jackett, qBittorrent, Jellyfin, Radarr/Sonarr, Trailarr, Real-Debrid</span></div>
       <div class="settings-grid">
         ${INTEGRATIONS.map((meta) => integrationCard(
           items.filter((item) => item.key.startsWith(`${meta.prefix}_`)), meta, data.paths, attention, items,
@@ -452,6 +460,9 @@ export async function renderSettings({ signal, query } = {}) {
         <p class="tiny faint dir-note">TOD calcula solo la carpeta común a Películas y Series para saber qué está en la nube.</p>
         <h3 class="dir-group">Descargas y archivo</h3>
         ${dirKeys('downloads_root', 'ondemand_save_path', 'move_target').map((item) => dirField(item, data.paths)).join('')}
+        <h3 class="dir-group">rclone</h3>
+        ${dirKeys('rclone_config').map((item) => dirField(item, data.paths)).join('')}
+        <p class="tiny faint dir-note">Solo se usa con Real-Debrid activo: de aquí se leen el remoto y la contraseña del cifrado.</p>
         <span class="tiny faint" data-integration-result="directories"></span>
       </div>
     </div>

@@ -172,6 +172,42 @@ Trailarr descargue los tráilers directamente en las carpetas `.strm` de TOD
   Trailarr** puedes configurar `URL` (`http://127.0.0.1:7889`) y `API key` para
   probar la conexión, supervisar su estado en Inicio o lanzar `trailarr-sync`.
 
+## Real-Debrid
+
+Opcional. Sirve los ficheros remotos a través de Real-Debrid para evitar las
+limitaciones del montaje FUSE. No está atado a un host: vale cualquier remoto
+de rclone que soporte `rclone link` y que Real-Debrid sepa canjear (el caso
+habitual es 1fichier). TOD solo entra en esta rama cuando se cumplen **todas**
+estas condiciones:
+
+- El interruptor **Reproducción vía Real-Debrid** está activo.
+- Hay una **API key** de Real-Debrid configurada.
+- El fichero está bajo un montaje `fuse.rclone` (no en un disco nativo).
+
+| Ajuste | Env | Uso |
+|---|---|---|
+| Real-Debrid · API key | `RD_API_KEY` | token privado; se guarda en la base o en `.env` |
+| Reproducción vía Real-Debrid | `RD_ENABLED` | interruptor (apagado por defecto) |
+| rclone · configuración | `RCLONE_CONFIG` | `rclone.conf` alternativo |
+
+`rclone.conf` se detecta automáticamente: si no indicas una ruta, TOD pregunta
+a rclone (`rclone config file`) y, si no responde, usa la ruta estándar
+(`$XDG_CONFIG_HOME/rclone/rclone.conf` o `~/.config/rclone/rclone.conf`). El
+remoto y su contraseña `crypt` se leen de ese fichero; no hay que copiarlos a
+TOD.
+
+Flujo: `rclone link` obtiene la URL pública del fichero, TOD la canjea con
+`/unrestrict/link` y sirve el fichero por rangos. Si el objeto está cifrado con
+`rclone crypt`, TOD lo detecta por la cabecera `RCLONE\0\0` y descifra solo los
+bloques del `Range` pedido, usando la contraseña del remoto leída de
+`rclone.conf` (nunca se copia al repositorio). Para ello hace falta PyNaCl
+(`pip install pynacl`).
+
+Si Real-Debrid falla, el enlace caduca o el fichero no se puede descifrar, TOD
+sirve el fichero desde el montaje como siempre: la reproducción no se queda sin
+alternativa. Con el interruptor apagado no se llama a `rclone` ni a
+Real-Debrid.
+
 ## TMDB
 
 Necesario para buscar títulos, pósters, sinopsis y colecciones. Se configura

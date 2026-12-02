@@ -1229,7 +1229,9 @@ document.addEventListener('click', async (event) => {
         const key = input.dataset.setting;
         if (!key || input.disabled) return;
         if (input.type === 'password' && !input.value) return;
-        values[key] = input.value;
+        values[key] = input.type === 'checkbox'
+          ? (input.checked ? '1' : '0')
+          : input.value;
       });
       const result = await apiPost('/api/settings', { values });
       state.settingsDirty = false;
@@ -1268,7 +1270,9 @@ document.addEventListener('click', async (event) => {
         const key = input.dataset.setting;
         if (!key || input.disabled) return;
         if (input.type === 'password' && !input.value) return;
-        values[key] = input.value;
+        values[key] = input.type === 'checkbox'
+          ? (input.checked ? '1' : '0')
+          : input.value;
       });
       try {
         const result = await apiPost(`/api/integrations/${name}/test`, { values });
@@ -1299,10 +1303,10 @@ document.addEventListener('click', async (event) => {
       if (target) {
         const creatable = ['catalog_library', 'downloads_root', 'seed_root', 'ondemand_save_path'].includes(key);
         const parent = result.checked_parent || '—';
-        if (result.exists) {
-          const state = result.is_dir
-            ? (result.writable ? 'Directorio, escribible' : 'Directorio, sin escritura')
-            : 'No es un directorio';
+        if (result.exists && !result.is_dir) {
+          target.textContent = result.writable ? 'Fichero, accesible' : 'Fichero, sin permisos';
+        } else if (result.exists) {
+          const state = result.writable ? 'Directorio, escribible' : 'Directorio, sin escritura';
           target.textContent = `${state}, ${fmtBytes(result.free)} libres`;
         } else if (!result.writable) {
           target.textContent = `No existe y la carpeta padre ${parent} no permite escribir.`;
