@@ -164,8 +164,8 @@ def test_export_multi_version_and_stable_default(tmp_path):
     assert default.read_text().strip() == (
         "http://127.0.0.1:8773/play?key=movie%3Atmdb%3A1&download=0"
     )
-    v1080 = movie_dir / "Test Movie (2020) - 1080p Cast.strm"
-    v4k = movie_dir / "Test Movie (2020) - 4K ESP.strm"
+    v1080 = movie_dir / "Test Movie (2020) - 1080p.strm"
+    v4k = movie_dir / "Test Movie (2020) - 4K.strm"
     assert v1080.read_text().strip().endswith(f"&release={release_1080}")
     assert v4k.read_text().strip().endswith(f"&release={release_4k}")
 
@@ -215,7 +215,7 @@ def test_prune_removes_stale_version_strm(tmp_path):
         db, out, base_url="http://127.0.0.1:8773", versions_filter="alive"
     )
     movie_dir = out / "movies" / "Test Movie (2020)"
-    stale = movie_dir / "Test Movie (2020) - 4K ESP.strm"
+    stale = movie_dir / "Test Movie (2020) - 4K.strm"
     assert stale.is_file()
 
     media = tmp_path / "Test.Movie.1080p.mkv"
@@ -527,5 +527,5 @@ def test_pack_torrent_exports_versions_for_all_episodes(tmp_path):
     report = export_strm(db_path, out_dir, versions_filter="available")
     assert report["versions_written"] >= 2
     e02_files = sorted(p.name for p in (out_dir / "series" / "Demo (2026)" / "Season 01").glob("*S01E02*.strm"))
-    assert "Demo S01E02 - 1080p Cast.strm" in e02_files
-    assert "Demo S01E02 - 4K Cast.strm" in e02_files
+    assert "Demo S01E02 - 1080p - H.264.strm" in e02_files
+    assert "Demo S01E02 - 4K - HEVC - DV.strm" in e02_files

@@ -27,6 +27,7 @@ from .health import publishable
 from .identity import play_url
 from .library_index import build_library_index, in_library
 from .resolver import Resolver
+from .version_label import version_label
 
 INVALID = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -70,7 +71,12 @@ def version_path(out_dir: Path, asset: dict, label: str, *, naming_cfg=None,
     default = strm_path(out_dir, asset, naming_cfg=naming_cfg,
                         root_folders_by_id=root_folders_by_id,
                         series_settings_map=series_settings_map)
-    return default.with_name(f"{default.stem} - {safe_name(label)}.strm")
+    suffix = safe_name(label, "version")
+    # Margen para el nombre del título + " - " + ".strm" en el límite de 255.
+    room = 240 - len(default.stem) - len(" - .strm")
+    if room > 12 and len(suffix) > room:
+        suffix = suffix[:room].rstrip(" .-_")
+    return default.with_name(f"{default.stem} - {suffix}.strm")
 
 
 def _group_writable(path: Path, *, stop: Path) -> None:
@@ -313,18 +319,6 @@ def _quality(value: str | None) -> str:
     return {"2160p": "4K", "uhd": "4K", "4k": "4K"}.get(text, text)
 
 
-def _audio(value: str | None) -> str:
-    text = (value or "unknown").lower()
-    return {
-        "castellano": "Cast",
-        "spanish_unverified": "ESP",
-        "espanol": "ESP",
-        "latino": "Lat",
-        "vose": "VOSE",
-        "unknown": "VO",
-    }.get(text, text)
-
-
 UNBLOCKED_RELEASE_SQL = (
     "r.health <> 'blocked' "
     "AND NOT EXISTS ("
@@ -464,17 +458,14 @@ def _versions(
             raise ValueError(f"versions_filter no válido: {versions_filter}")
         if not decision_allowed:
             continue
-        base = f"{_quality(release['quality'])} {_audio(release['audio'])}".strip()
-        label = safe_name(base, "version")
+        base = version_label(release)
+        if not base:
+            base = f"{_quality(release['quality'])} {release_id}".strip()
+        label = safe_name(base.replace(" · ", " - "), "version")
         if label in used:
-            tracker = safe_name(
-                (release["tracker"] or "").replace(" (API)", ""), "tracker"
-            )
-            label = safe_name(f"{base} - {tracker}", "version")
-        if label in used:
-            label = f"{label} - {release['id']}"
+            label = safe_name(f"{label} [{release_id}]", "version")
         while label in used:
-            label = f"{label} {release['id']}"
+            label = safe_name(f"{label} [{release_id}]", "version")
         used.add(label)
         result.append((release, label))
     return result
