@@ -212,7 +212,7 @@ documentar.
 ## Rollback
 
 - Plugin: `NativeMode = false` o restaurar el DLL anterior.
-- Backups en `/home/dietpi/backups-20261124/` y en
+- Backups del plugin en tu carpeta de copias y en
   `Medusa_1.1.4.0/Jellyfin.Plugin.Catalogo.dll.bak-*`.
 - TOD: `git checkout` de `bf01478`/`78e7bed` y reiniciar `tod.service`.
 - No hay migraciones de base de datos.
