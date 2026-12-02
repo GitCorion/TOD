@@ -136,12 +136,32 @@ SETTINGS: tuple[Setting, ...] = (
         "tmdb_api_key", "tmdb_api_key", "integraciones", "TMDB · API key",
         kind="text", env="TMDB_API_KEY", secret=True,
     ),
+    Setting(
+        "real_debrid_api_key", "real_debrid_api_key", "integraciones",
+        "Real-Debrid · API key", kind="text", env="RD_API_KEY",
+        secret=True,
+        help=(
+            "Token privado de Real-Debrid. Solo se usa para canjear con "
+            "Real-Debrid los enlaces públicos que devuelve rclone link "
+            "(por ejemplo, de 1fichier)."
+        ),
+    ),
     # Directorios
     Setting(
         "catalog_library", "catalog_library", "directorios",
         "Accesos .strm (salida)", kind="path",
         env="CATALOGO_CATALOG_LIBRARY", default="/mnt/catalogo",
         help="TOD escribe aquí los accesos que Jellyfin abre como películas y series.",
+    ),
+    Setting(
+        "rclone_config", "rclone_config", "directorios",
+        "rclone · configuración", kind="path", env="RCLONE_CONFIG",
+        default="",
+        help=(
+            "rclone.conf alternativo. Vacío = TOD pregunta a rclone "
+            "(«rclone config file») y, si no, usa la ruta estándar del "
+            "usuario que ejecuta TOD."
+        ),
     ),
     Setting(
         "strm_roots", "strm_roots", "directorios",
@@ -220,6 +240,16 @@ SETTINGS: tuple[Setting, ...] = (
             "Experimental: escribe la ruta POSIX en el .strm cuando existe "
             "en local. Jellyfin 12.4 rechaza rutas locales en .strm; déjalo "
             "desactivado para que el plugin resuelva el fichero sin proxy."
+        ),
+    ),
+    Setting(
+        "real_debrid_enabled", "real_debrid_enabled", "reproduccion",
+        "Reproducción vía Real-Debrid", kind="bool",
+        env="RD_ENABLED", default=False,
+        help=(
+            "Si está activo, los ficheros de un montaje rclone se piden a "
+            "Real-Debrid y se descifran al vuelo. Con el interruptor apagado, "
+            "TOD no llama a rclone link ni a Real-Debrid."
         ),
     ),
     # Seguridad
@@ -501,6 +531,11 @@ def serialize(config: Config) -> dict[str, Any]:
         if setting.key == "move_target":
             # La ruta efectiva no es obvia cuando el campo está vacío.
             item["effective"] = str(config.move_destination())
+        if setting.key == "rclone_config":
+            # Igual: vacío significa la ruta que detecta rclone.
+            from .rclone_links import default_config
+
+            item["effective"] = str(config.rclone_config or default_config())
         items.append(item)
     sections = [
         {

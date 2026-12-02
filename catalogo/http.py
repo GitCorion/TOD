@@ -28,11 +28,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from . import language_settings, play_intents, stream_leases
+from . import debrid_stream, language_settings, play_intents, stream_leases
 from .config import media_type
 from .db import connect
 from .backend import BackendError, CapacityError, NoSource, ReleaseUnavailable
 from .lookup import lookup_strm
+from .log import get_logger
 from .media_info import build_media_info
 from .play_service import AdmissionDenied, EngineUnavailable, NoPeers, Warming
 from .ranges import parse_range
@@ -49,6 +50,7 @@ from .version_match import DeviceCapabilities, match_release
 from .torrent import DisabledBackend, TorrentBackend
 
 CHUNK = 256 * 1024
+LOG = get_logger(__name__)
 # Espera máxima cuando Jellyfin arranca un prepare al darle a play. La
 # primera fuente tiene margen para que el guardián decida (gracia 40 s +
 # intervalo 5 s); las siguientes, menos, porque ya hay alternativa.
@@ -818,6 +820,9 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 return self._json(
                     404, {"error": "sin_media_info", "key": key}, head=head
                 )
+            # Con Real-Debrid el fichero se sirve desde /play: no se anuncia
+            # local_path para que el plugin no reescriba el .strm al montaje.
+            debrid_stream.hide_local_path(config, info)
             return self._json(200, info, head=head)
 
         # El .strm principal (sin release) resuelve dinámicamente en CADA
@@ -888,6 +893,25 @@ class CatalogHandler(BaseHTTPRequestHandler):
         if resolution.source in ("library", "local_seed"):
             if not resolution.path:
                 return self._text(503, "sin ruta local", head=head)
+            # Rama opcional de Real-Debrid: solo si el interruptor está activo
+            # y la ruta vive bajo un montaje fuse.rclone. Si algo falla,
+            # try_serve devuelve False y se sirve el montaje como siempre.
+            served = False
+            if not head:
+                try:
+                    served = debrid_stream.try_serve(
+                        self, self.config, resolution,
+                        metric_key=resolution.key,
+                        metric_release_id=release_id or resolution.release_id,
+                    )
+                except Exception:
+                    # La reproducción nunca debe romperse por el camino extra:
+                    # cualquier fallo inesperado cae al fichero local.
+                    LOG.exception(
+                        "debrid: fallo inesperado en %s", resolution.key
+                    )
+            if served:
+                return
             try:
                 return serve_local_file(
                     self, resolution.path, head=head,

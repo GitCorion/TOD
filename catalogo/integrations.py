@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from . import debrid
 from .app_settings import path_status
 from .arr import RadarrClient, SonarrClient
 from .config import Config
@@ -404,6 +405,49 @@ def test_directories(config: Config) -> dict[str, Any]:
     )
 
 
+_DEBRID_HINTS = {
+    "auth": "Revisa la API key de Real-Debrid.",
+    "http": "Real-Debrid respondió con un error; revisa el estado de la cuenta.",
+    "network": "No se pudo conectar con Real-Debrid.",
+    "debrid": "Real-Debrid rechazó la operación.",
+}
+
+
+def test_real_debrid(config: Config) -> dict[str, Any]:
+    started = time.monotonic()
+    try:
+        if not getattr(config, "real_debrid_api_key", None):
+            raise IntegrationError(
+                "sin API key de Real-Debrid",
+                kind="auth",
+                hint="Pega la API key en Real-Debrid · API key.",
+            )
+        info = debrid.check(config)
+        if info.get("premium"):
+            until = info.get("expiration")
+            detail = f"premium hasta {until}" if until else "premium"
+        else:
+            detail = "cuenta gratuita"
+        return _result(
+            "real_debrid",
+            started,
+            detail=detail,
+            premium=bool(info.get("premium")),
+        )
+    except debrid.DebridError as exc:
+        return _error(
+            "real_debrid",
+            started,
+            IntegrationError(
+                str(exc),
+                kind=exc.kind,
+                hint=_DEBRID_HINTS.get(exc.kind, ""),
+            ),
+        )
+    except Exception as exc:
+        return _error("real_debrid", started, exc)
+
+
 TESTS = {
     "prowlarr": test_prowlarr,
     "jackett": test_jackett,
@@ -413,6 +457,7 @@ TESTS = {
     "sonarr": test_sonarr,
     "trailarr": test_trailarr,
     "tmdb": test_tmdb,
+    "real_debrid": test_real_debrid,
     "directories": test_directories,
 }
 
@@ -492,6 +537,8 @@ LIGHT_TESTS = {
 ALIASES = {
     "qbit": "qbittorrent",
     "paths": "directories",
+    "rd": "real_debrid",
+    "debrid": "real_debrid",
 }
 
 
