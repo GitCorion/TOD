@@ -79,13 +79,16 @@ def _movie_with_versions(tmp_path, *, small_ready=False):
 
 def test_movie_prefers_smallest_playable(tmp_path):
     db, (_, r_1080, r_small) = _movie_with_versions(tmp_path)
-    _, best, selection = asset_versions(
+    versions, best, selection = asset_versions(
         db, "movie:tmdb:1", capabilities=_caps(),
         with_selection=True, prefer_smallest=True,
     )
     # El 4K está disponible, pero el 1080p pesa menos. El pequeño de 8 GB
     # todavía se está descargando y no debe elegirse.
     assert best == r_1080
+    labels = {item["release_id"]: item["label"] for item in versions}
+    assert labels[r_1080].startswith("1080p · H.264")
+    assert "Cast" not in labels[r_1080]
     by_id = {item["release_id"]: item for item in selection["score_breakdown"]}
     assert by_id[r_small]["available"] is False
     assert by_id[r_1080]["available"] is True

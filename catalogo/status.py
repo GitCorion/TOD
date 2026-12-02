@@ -20,6 +20,7 @@ from .resolver import Resolution, Resolver
 from .retention import library_ready
 from .stream import file_offset
 from .version_match import DeviceCapabilities, match_release, select_version
+from .version_label import describe as describe_version
 
 LOG = logging.getLogger(__name__)
 
@@ -482,21 +483,6 @@ def is_release_compatible(
     return True
 
 
-def _version_label(release: Any) -> str:
-    q = str(release["quality"] or "unknown").lower()
-    q_label = {"2160p": "4K", "uhd": "4K", "4k": "4K"}.get(q, q)
-    a = str(release["audio"] or "unknown").lower()
-    a_label = {
-        "castellano": "Cast",
-        "spanish_unverified": "ESP",
-        "espanol": "ESP",
-        "latino": "Lat",
-        "vose": "VOSE",
-        "unknown": "VO",
-    }.get(a, a)
-    return f"{q_label} {a_label}".strip()
-
-
 def asset_versions(
     db_path: str,
     key: str,
@@ -631,9 +617,16 @@ def asset_versions(
             if is_pack
             else int(file_size or rel["size_bytes"] or 0)
         )
+        described = describe_version(rel, size=sort_size)
         versions.append({
             "release_id": rid,
-            "label": _version_label(rel),
+            "label": described["label"],
+            "resolution": described["resolution"],
+            "video_codec": described["video_codec"],
+            "hdr_label": described["hdr_label"],
+            "audio_label": described["audio_label"],
+            "size_label": described["size_label"],
+            "language": described["language"],
             "title": rel["title"],
             "quality": rel["quality"],
             "codec": rel["codec"],

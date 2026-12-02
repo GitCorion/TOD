@@ -16,6 +16,7 @@ from typing import Any
 
 from .db import connect
 from .retention import evictable, status as seed_status
+from .version_label import describe as describe_version
 
 PAGE_SIZE = 25
 LOCAL_STATES = ("ready", "seeding")
@@ -521,6 +522,16 @@ def _release_rows(conn, asset_id: int) -> list[dict[str, Any]]:
             item["cf_score"] = 0
             item["score_breakdown"] = []
             sort_k = (0, 0, -(item.get("seeders") or 0), item.get("size_bytes") or 0)
+        described = describe_version(item)
+        item.update({
+            "label": described["label"],
+            "resolution": described["resolution"],
+            "video_codec": described["video_codec"],
+            "hdr_label": described["hdr_label"],
+            "audio_label": described["audio_label"],
+            "size_label": described["size_label"],
+            "language": described["language"],
+        })
         result.append((sort_k, item))
     result.sort(key=lambda pair: pair[0])
     return [item for _, item in result]

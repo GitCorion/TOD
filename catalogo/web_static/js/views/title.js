@@ -35,11 +35,12 @@ function _unusedOldReleaseRow(release, showProgress = false) {
 
 function previewRelease(release) {
   const health = healthStatus(release.health);
-  const quality = release.quality || 'Calidad sin identificar';
+  const quality = release.label || release.quality || 'Calidad sin identificar';
+  const detail = release.audio_label || release.video_codec || '';
   return `<div class="title-preview-row">
     <div class="title-preview-main">
       <span class="title-preview-quality">${esc(quality)}</span>
-      <small>${esc(release.tracker || 'Origen sin identificar')}${release.audio ? `, ${esc(release.audio)}` : ''}</small>
+      ${detail ? `<small>${esc(detail)}</small>` : ''}
     </div>
     <span class="tiny nowrap">${fmtInt(release.seeders)} seeds</span>
     ${status(health.label, health.tone)}

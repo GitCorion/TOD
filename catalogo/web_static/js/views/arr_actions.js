@@ -6,11 +6,13 @@ import { state } from '../store.js';
 import { $, badge, bar, closeModal, confirmModal, empty, icon, openModal, status, toast } from '../ui.js';
 
 export function formatQualityStack(release) {
-  const tier = [release.source_type ? release.source_type.toUpperCase() : '', release.quality || ''].filter(Boolean).join(' ');
-  const video = [release.codec, release.hdr].filter(Boolean).join(' · ');
-  const audio = [release.audio, release.audio_codec, release.audio_channels].filter(Boolean).join(' · ');
+  const resolution = release.resolution || release.quality || '';
+  const video = [release.video_codec || release.codec, release.hdr_label || release.hdr]
+    .filter(Boolean).join(' · ');
+  const audio = release.audio_label
+    || [release.audio_codec, release.audio_channels].filter(Boolean).join(' ');
   return {
-    main: tier || release.quality || '—',
+    main: resolution || '—',
     video,
     audio,
   };
@@ -35,18 +37,16 @@ export function renderRichReleaseRow(release, { showProgress = false, showTracke
     ? `<div class="rel-rejections" title="${esc(rejections.join('\n'))}">${icon('alert', 'sm')} <span>${esc(rejections[0])}${rejections.length > 1 ? ` (+${rejections.length - 1})` : ''}</span></div>`
     : '';
   const metaExtra = [
-    release.release_group ? `-${release.release_group}` : '',
-    release.edition || '',
-    release.proper_rank > 0 ? 'PROPER/REPACK' : '',
     release.is_pack ? 'PACK' : '',
   ].filter(Boolean).join(' · ');
+  const label = release.label || release.title || '—';
 
   return `<tr class="${release.allowed === false ? 'row-rejected' : ''}">
     <td data-label="Release">
       <div class="cell-title">
-        <strong title="${esc(release.title || '')}">${esc(release.title || '—')}</strong>
+        <strong title="${esc(release.title || '')}">${esc(label)}</strong>
         <small>
-          ${esc(release.tracker || '')}, #${release.id}
+          #${release.id}
           <span class="badge">${release.privacy === 'public' ? 'público' : 'privado'}</span>
           ${metaExtra ? `<span class="tiny faint"> · ${esc(metaExtra)}</span>` : ''}
         </small>
