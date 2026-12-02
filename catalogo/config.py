@@ -143,6 +143,11 @@ class Config:
     library_root_movies: Path | None = None
     library_root_series: Path | None = None
     move_target: Path | None = None
+    # Real-Debrid (opcional). Sin key o con el interruptor apagado TOD no
+    # cambia nada: discos locales y rclone se sirven como siempre.
+    real_debrid_api_key: str | None = None
+    real_debrid_enabled: bool = False
+    rclone_config: Path | None = None
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -233,6 +238,11 @@ class Config:
             strm_direct_local=str(
                 _env_value("CATALOGO_STRM_DIRECT_LOCAL", "0") or "0"
             ).strip().lower() in ("1", "true", "yes", "on", "si", "sí"),
+            real_debrid_api_key=_secret("RD_API_KEY"),
+            real_debrid_enabled=str(
+                _env_value("RD_ENABLED", "0") or "0"
+            ).strip().lower() in ("1", "true", "yes", "on", "si", "sí"),
+            rclone_config=_optional_path("RCLONE_CONFIG"),
         )
 
     @classmethod
