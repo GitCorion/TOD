@@ -376,8 +376,15 @@ def select_version(
     *,
     runtime_seconds: int | None = None,
     reason: str = "device_match",
+    prefer_smallest: bool = False,
 ) -> dict[str, Any]:
-    """Devuelve la recomendación y el desglose para la respuesta de TOD."""
+    """Devuelve la recomendación y el desglose para la respuesta de TOD.
+
+    Con ``prefer_smallest`` el orden por defecto es: primero lo que se puede
+    reproducir ahora, después episodios sueltos antes que packs y, dentro de
+    cada grupo, el fichero más pequeño. Así el ``.strm`` multiversión elige
+    algo que arranca rápido en vez del 4K más grande.
+    """
     scored: list[dict[str, Any]] = []
     for version in versions:
         rid = version.get("release_id")
@@ -387,20 +394,39 @@ def select_version(
         row["match_score"] = result.score
         row["match_reasons"] = list(result.reasons)
         scored.append(row)
-    scored.sort(
-        key=lambda item: (
-            0 if (item.get("compatible") and item.get("available")) else 1,
-            -float(item.get("match_score") or 0),
-            int(item.get("size_bytes") or 0),
-            int(item.get("release_id") or 0),
+
+    if prefer_smallest:
+        def size_key(item: dict[str, Any]) -> int:
+            value = item.get("sort_size") or item.get("size_bytes") or 0
+            return int(value) or 999999999999
+
+        scored.sort(
+            key=lambda item: (
+                0 if (item.get("compatible") and item.get("available")) else
+                (1 if item.get("available") else
+                 (2 if item.get("compatible") else 3)),
+                1 if item.get("is_pack") else 0,
+                size_key(item),
+                int(item.get("release_id") or 0),
+            )
         )
-    )
+    else:
+        scored.sort(
+            key=lambda item: (
+                0 if (item.get("compatible") and item.get("available")) else 1,
+                -float(item.get("match_score") or 0),
+                int(item.get("size_bytes") or 0),
+                int(item.get("release_id") or 0),
+            )
+        )
     best = next(
         (item for item in scored if item.get("compatible") and item.get("available")),
         None,
     )
     if best is None:
         best = next((item for item in scored if item.get("compatible")), None)
+    if best is None:
+        best = next((item for item in scored if item.get("available")), None)
     breakdown = [
         {
             "release_id": item.get("release_id"),

@@ -156,6 +156,30 @@ class CatalogHandler(BaseHTTPRequestHandler):
         """Aplica el rescate local al estado (ver ``local_ready_status``)."""
         return local_ready_status(self.resolver, key, status)
 
+    def _default_release_id(
+        self,
+        key: str,
+        capabilities: DeviceCapabilities,
+        max_width: int | None,
+        supports_4k: bool | None,
+        supports_dv: bool | None,
+    ) -> int | None:
+        """Versión por defecto del .strm multiversión: la más pequeña válida."""
+        try:
+            _, best_id, _ = asset_versions(
+                self.db_path,
+                key,
+                max_width=max_width,
+                supports_4k=supports_4k,
+                supports_dv=supports_dv,
+                capabilities=capabilities,
+                with_selection=True,
+                prefer_smallest=True,
+            )
+        except Exception:
+            return None
+        return int(best_id) if best_id is not None else None
+
     def _alive_sources(self, key: str) -> int:
         with closing(connect(self.db_path)) as conn:
             row = conn.execute(
@@ -411,6 +435,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                         supports_dv=supports_dv,
                         capabilities=capabilities,
                         with_selection=True,
+                        prefer_smallest=True,
                     )
                     if rec_id is not None:
                         release_id = int(rec_id)
@@ -763,6 +788,10 @@ class CatalogHandler(BaseHTTPRequestHandler):
             )
 
         if parsed.path == "/status":
+            if release_id is None:
+                release_id = self._default_release_id(
+                    key, capabilities, max_width, supports_4k, supports_dv
+                )
             qbit = (
                 self.play_service.qbit_write
                 if self.play_service is not None
@@ -807,6 +836,10 @@ class CatalogHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/media-info":
             config = self.config
+            if release_id is None:
+                release_id = self._default_release_id(
+                    key, capabilities, max_width, supports_4k, supports_dv
+                )
             roots = None
             if config is not None and hasattr(config, "content_roots"):
                 try:
@@ -826,27 +859,15 @@ class CatalogHandler(BaseHTTPRequestHandler):
             return self._json(200, info, head=head)
 
         # El .strm principal (sin release) resuelve dinámicamente en CADA
-        # petición. Las capacidades del dispositivo eligen la mejor versión
-        # reproducible, pero NO se fija ningún pin persistente: mañana, con
-        # otro dispositivo o con otra fuente local, puede salir otra.
-        if (
-            parsed.path == "/play"
-            and release_id is None
-            and capabilities.profile_received
-        ):
-            try:
-                _, best_id, _ = asset_versions(
-                    self.db_path, key,
-                    max_width=max_width,
-                    supports_4k=supports_4k,
-                    supports_dv=supports_dv,
-                    capabilities=capabilities,
-                    with_selection=True,
-                )
-                if best_id is not None:
-                    release_id = int(best_id)
-            except Exception:
-                pass
+        # petición: por defecto gana la versión más pequeña que se puede
+        # reproducir ya. NO se fija ningún pin persistente: mañana, con otro
+        # dispositivo o con otra fuente local, puede salir otra.
+        if parsed.path == "/play" and release_id is None:
+            best_id = self._default_release_id(
+                key, capabilities, max_width, supports_4k, supports_dv
+            )
+            if best_id is not None:
+                release_id = int(best_id)
 
         resolution = (
             self.resolver.resolve_release(key, release_id)

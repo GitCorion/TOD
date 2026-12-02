@@ -23,6 +23,27 @@ from .version_match import DeviceCapabilities, match_release, select_version
 
 LOG = logging.getLogger(__name__)
 
+PLAYABLE_FILE_STATES = frozenset(
+    {"ready", "archived", "seeding", "complete"}
+)
+
+_PACK_WORDS = ("complete", "temporada", "season", "pack", "saga completa")
+_PACK_RANGE_RE = re.compile(
+    r"(?:s\d{1,2}\s*e\d{1,3}\s*-\s*e?\d{1,3}|\be\d{1,3}\s*-\s*e?\d{1,3}\b)",
+    re.IGNORECASE,
+)
+_PACK_SEASON_RE = re.compile(r"\bs\d{1,2}\b(?!\s*e\d)", re.IGNORECASE)
+
+
+def _looks_like_pack(title: str) -> bool:
+    """Refuerzo para series antiguas con ``is_pack`` mal calculado."""
+    text = str(title or "").lower()
+    if not text:
+        return False
+    if any(word in text for word in _PACK_WORDS):
+        return True
+    return bool(_PACK_RANGE_RE.search(text) or _PACK_SEASON_RE.search(text))
+
 
 class StatusQbit(Protocol):
     def torrents(self, category: str | None = None) -> list[dict]: ...
@@ -485,6 +506,7 @@ def asset_versions(
     supports_dv: bool | None = None,
     capabilities: DeviceCapabilities | None = None,
     with_selection: bool = False,
+    prefer_smallest: bool = False,
 ) -> tuple[list[dict[str, Any]], int | None] | tuple[list[dict[str, Any]], int | None, dict[str, Any]]:
     with closing(connect(db_path)) as conn:
         asset = conn.execute(
@@ -510,6 +532,7 @@ def asset_versions(
         file_rows = conn.execute(
             """
             SELECT f.release_id, f.local_path, f.library_path, f.state,
+                   f.id AS file_id, f.file_index, f.size_bytes AS file_size,
                    COALESCE(NULLIF(t.info_hash, ''), r.info_hash) AS eff_hash,
                    r.*
             FROM torrent_files f
@@ -523,12 +546,21 @@ def asset_versions(
         avail_ids: set[int] = set()
         avail_hashes: set[str] = set()
         avail_keys: set[tuple[str, str]] = set()
+        file_sizes: dict[int, int] = {}
         pack_rels: list[Any] = []
         for fr in file_rows:
-            if not (fr["local_path"] or fr["library_path"]):
+            state = str(fr["state"] or "").lower()
+            playable = bool(fr["library_path"]) or (
+                bool(fr["local_path"]) and state in PLAYABLE_FILE_STATES
+            )
+            if not playable:
                 continue
             if fr["release_id"] is not None:
-                avail_ids.add(int(fr["release_id"]))
+                rid = int(fr["release_id"])
+                avail_ids.add(rid)
+                size = int(fr["file_size"] or 0)
+                if size > 0:
+                    file_sizes[rid] = min(size, file_sizes.get(rid, size))
             if fr["eff_hash"]:
                 avail_hashes.add(str(fr["eff_hash"]).strip().lower())
             if fr["id"] is not None:
@@ -588,6 +620,17 @@ def asset_versions(
         ) and matched.compatible
         q_low = str(rel["quality"] or "").lower()
         width, height = (3840, 2160) if is_4k else ((1280, 720) if "720" in q_low else (1920, 1080))
+        is_pack = bool(rel["is_pack"]) if "is_pack" in rel.keys() else False
+        if not is_pack and str(asset["kind"] or "").lower() == "series":
+            is_pack = _looks_like_pack(rel["title"] or "")
+        file_size = file_sizes.get(rid)
+        # Para un episodio suelto manda el tamaño del fichero; para un pack,
+        # el tamaño del pack completo.
+        sort_size = (
+            int(rel["size_bytes"] or 0)
+            if is_pack
+            else int(file_size or rel["size_bytes"] or 0)
+        )
         versions.append({
             "release_id": rid,
             "label": _version_label(rel),
@@ -606,6 +649,9 @@ def asset_versions(
             "width": width,
             "height": height,
             "size_bytes": rel["size_bytes"],
+            "file_size": file_size,
+            "sort_size": sort_size,
+            "is_pack": is_pack,
             "seeders": rel["seeders"] if "seeders" in rel.keys() else None,
             "available": is_avail,
             "compatible": compat,
@@ -613,19 +659,34 @@ def asset_versions(
             "match_reasons": list(matched.reasons),
         })
 
-    prefer_4k = supports_4k is True
-    versions.sort(
-        key=lambda v: (
-            0 if (v["available"] and v["compatible"]) else (1 if v["available"] else (2 if v["compatible"] else 3)),
-            (0 if int(v.get("width") or 0) >= 3840 else 1) if prefer_4k else (0 if "h264" in str(v.get("codec") or "").lower() or "avc" in str(v.get("codec") or "").lower() else 1),
-            -int(v.get("size_bytes") or 0) if prefer_4k else int(v.get("size_bytes") or 999999999999),
-            int(v["release_id"]),
+    if prefer_smallest:
+        # Mismo criterio que select_version: reproducible primero, episodios
+        # sueltos antes que packs y, dentro, el más pequeño.
+        versions.sort(
+            key=lambda v: (
+                0 if (v["available"] and v["compatible"]) else
+                (1 if v["available"] else
+                 (2 if v["compatible"] else 3)),
+                1 if v.get("is_pack") else 0,
+                int(v.get("sort_size") or 0) or 999999999999,
+                int(v["release_id"]),
+            )
         )
-    )
+    else:
+        prefer_4k = supports_4k is True
+        versions.sort(
+            key=lambda v: (
+                0 if (v["available"] and v["compatible"]) else (1 if v["available"] else (2 if v["compatible"] else 3)),
+                (0 if int(v.get("width") or 0) >= 3840 else 1) if prefer_4k else (0 if "h264" in str(v.get("codec") or "").lower() or "avc" in str(v.get("codec") or "").lower() else 1),
+                -int(v.get("size_bytes") or 0) if prefer_4k else int(v.get("size_bytes") or 999999999999),
+                int(v["release_id"]),
+            )
+        )
     selection = select_version(
         versions,
         caps,
         runtime_seconds=int(asset["runtime_seconds"] or 0) or None,
+        prefer_smallest=prefer_smallest,
     )
     recommended = selection["matched_release_id"]
     if with_selection:
@@ -1141,6 +1202,7 @@ def asset_status(
         supports_dv=supports_dv,
         capabilities=capabilities,
         with_selection=True,
+        prefer_smallest=True,
     )
     # Un `.strm` de versión o un `?release=` explícito manda: la recomendación
     # por dispositivo se ofrece como alternativa, nunca sustituye esa elección.
