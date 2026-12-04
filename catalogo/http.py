@@ -156,6 +156,50 @@ class CatalogHandler(BaseHTTPRequestHandler):
         """Aplica el rescate local al estado (ver ``local_ready_status``)."""
         return local_ready_status(self.resolver, key, status)
 
+    def _compatible_local_default(
+        self,
+        key: str,
+        capabilities: DeviceCapabilities,
+        max_width: int | None,
+        supports_4k: bool | None,
+        supports_dv: bool | None,
+    ) -> Resolution | None:
+        """Copia local/biblioteca que puede servir el .strm principal.
+
+        ``Resolver.resolve`` ya prioriza ``library``/``local_seed`` sobre los
+        torrents. El .strm principal debe respetar esa misma prioridad: si hay
+        un fichero completo compatible, no tiene sentido elegir un release frío
+        solo porque sea la única versión de la base de datos.
+        """
+        try:
+            resolution = self.resolver.resolve(key)
+        except Exception:
+            return None
+        if resolution.source not in ("library", "local_seed") or not resolution.path:
+            return None
+        release: Any = None
+        if resolution.release_id is not None:
+            try:
+                with closing(connect(self.db_path)) as conn:
+                    release = conn.execute(
+                        "SELECT * FROM releases WHERE id = ?",
+                        (int(resolution.release_id),),
+                    ).fetchone()
+            except Exception:
+                release = None
+        if release is None:
+            release = {"quality": "", "title": Path(resolution.path).name}
+        try:
+            compatible = is_release_compatible(
+                release,
+                max_width=max_width,
+                supports_4k=supports_4k,
+                supports_dv=supports_dv,
+            ) and match_release(release, capabilities).compatible
+        except Exception:
+            compatible = True
+        return resolution if compatible else None
+
     def _default_release_id(
         self,
         key: str,
@@ -165,6 +209,10 @@ class CatalogHandler(BaseHTTPRequestHandler):
         supports_dv: bool | None,
     ) -> int | None:
         """Versión por defecto del .strm multiversión: la más pequeña válida."""
+        if self._compatible_local_default(
+            key, capabilities, max_width, supports_4k, supports_dv
+        ) is not None:
+            return None
         try:
             _, best_id, _ = asset_versions(
                 self.db_path,
@@ -374,6 +422,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
         download_allowed = (params.get("download") or "").strip().lower() in (
             "1", "true", "yes", "on"
         )
+        prefer_local = (params.get("prefer") or "").strip().lower() == "local"
         def _parse_bool_param(name: str) -> bool | None:
             raw = (params.get(name) or "").strip().lower()
             if raw in ("1", "true", "yes", "on"):
@@ -862,18 +911,39 @@ class CatalogHandler(BaseHTTPRequestHandler):
         # petición: por defecto gana la versión más pequeña que se puede
         # reproducir ya. NO se fija ningún pin persistente: mañana, con otro
         # dispositivo o con otra fuente local, puede salir otra.
-        if parsed.path == "/play" and release_id is None:
-            best_id = self._default_release_id(
-                key, capabilities, max_width, supports_4k, supports_dv
-            )
-            if best_id is not None:
-                release_id = int(best_id)
+        if prefer_local and release_id is None:
+            # Variante individual de la copia local/biblioteca: no debe caer
+            # al release ni al torrent si esa copia no está disponible.
+            resolution = self.resolver.resolve(key)
+            if (
+                resolution.source not in ("library", "local_seed")
+                or not resolution.path
+            ):
+                return self._json(
+                    503,
+                    {
+                        "error": "local_not_available",
+                        "message": (
+                            "La copia local de esta versión no está disponible."
+                        ),
+                        "key": key,
+                    },
+                    head=head,
+                    extra_headers={"Retry-After": "30"},
+                )
+        else:
+            if parsed.path == "/play" and release_id is None:
+                best_id = self._default_release_id(
+                    key, capabilities, max_width, supports_4k, supports_dv
+                )
+                if best_id is not None:
+                    release_id = int(best_id)
 
-        resolution = (
-            self.resolver.resolve_release(key, release_id)
-            if release_id is not None
-            else self.resolver.resolve(key)
-        )
+            resolution = (
+                self.resolver.resolve_release(key, release_id)
+                if release_id is not None
+                else self.resolver.resolve(key)
+            )
         if (
             parsed.path == "/play"
             and not head

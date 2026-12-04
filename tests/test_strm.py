@@ -378,6 +378,99 @@ def test_export_writes_strm_for_library_only(tmp_path):
     assert list(out.rglob("*.strm"))
 
 
+def test_export_writes_release_variant_when_library_is_default(tmp_path):
+    """Con un local de biblioteca y un solo release, debe haber variante."""
+    db = tmp_path / "catalogo.db"
+    init_db(db, MIGRATIONS)
+    media = tmp_path / "En Radarr.mkv"
+    media.write_bytes(b"x" * 1000)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO media_items(key,kind,tmdb,title,year) VALUES(?,?,?,?,?)",
+        ("movie:tmdb:43", "movie", 43, "Con biblioteca", 2024),
+    )
+    asset_id = conn.execute("SELECT id FROM media_items").fetchone()[0]
+    conn.execute(
+        "INSERT INTO releases(asset_id,tracker,title,health,seeders,quality,"
+        "codec,size_bytes) VALUES(?,?,?,?,?,?,?,?)",
+        (asset_id, "Tracker", "Con biblioteca 2160p", "alive", 10, "4K",
+         "HEVC", 5_000_000_000),
+    )
+    release_id = conn.execute("SELECT id FROM releases").fetchone()[0]
+    conn.execute(
+        "INSERT INTO library_files(kind,tmdb,season,episode,path,size_bytes,source) "
+        "VALUES('movie',43,0,0,?,?, 'radarr')",
+        (str(media), 1000),
+    )
+    conn.commit()
+    conn.close()
+
+    out = tmp_path / "strm"
+    report = export_strm(
+        db, out, base_url="http://127.0.0.1:8773",
+        key="movie:tmdb:43", versions_filter="alive",
+    )
+    folder = out / "movies" / "Con biblioteca (2024)"
+    assert report["written"] == 1
+    assert report["versions_written"] == 2
+    assert (folder / "Con biblioteca (2024).strm").is_file()
+    variants = list(folder.glob("Con biblioteca (2024) - *.strm"))
+    assert len(variants) == 2
+    contents = [path.read_text() for path in variants]
+    assert any(f"&release={release_id}" in text for text in contents)
+    local_variants = [
+        path for path in variants if "&prefer=local" in path.read_text()
+    ]
+    assert len(local_variants) == 1
+    assert "·" not in local_variants[0].name
+
+
+def test_export_does_not_duplicate_release_already_in_library(tmp_path):
+    """Si el release es el mismo fichero de biblioteca, no se duplica."""
+    db = tmp_path / "catalogo.db"
+    init_db(db, MIGRATIONS)
+    media = tmp_path / "En Radarr.mkv"
+    media.write_bytes(b"x" * 1000)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO media_items(key,kind,tmdb,title,year) VALUES(?,?,?,?,?)",
+        ("movie:tmdb:44", "movie", 44, "Ya importada", 2024),
+    )
+    asset_id = conn.execute("SELECT id FROM media_items").fetchone()[0]
+    conn.execute(
+        "INSERT INTO releases(asset_id,tracker,title,health,seeders,quality,"
+        "codec,size_bytes) VALUES(?,?,?,?,?,?,?,?)",
+        (asset_id, "Tracker", "Ya importada 2160p", "alive", 10, "4K",
+         "HEVC", 1000),
+    )
+    release_id = conn.execute("SELECT id FROM releases").fetchone()[0]
+    conn.execute(
+        "INSERT INTO library_files(kind,tmdb,season,episode,path,size_bytes,source) "
+        "VALUES('movie',44,0,0,?,?, 'radarr')",
+        (str(media), 1000),
+    )
+    conn.execute(
+        "INSERT INTO torrent_files(asset_id,release_id,file_index,rel_path,"
+        "size_bytes,state,storage_location,library_path) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (asset_id, release_id, 0, "En Radarr.mkv", 1000, "archived",
+         "1FICHIER", str(media)),
+    )
+    conn.commit()
+    conn.close()
+
+    out = tmp_path / "strm"
+    report = export_strm(
+        db, out, base_url="http://127.0.0.1:8773",
+        key="movie:tmdb:44", versions_filter="alive",
+    )
+    folder = out / "movies" / "Ya importada (2024)"
+    assert report["written"] == 1
+    assert report["versions_written"] == 0
+    assert (folder / "Ya importada (2024).strm").is_file()
+    assert not list(folder.glob("Ya importada (2024) - *.strm"))
+
+
 def test_blocked_tracker_releases_are_not_published(tmp_path):
     from catalogo.policy import TrackerPolicy, upsert_policy
 

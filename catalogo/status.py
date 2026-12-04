@@ -415,7 +415,13 @@ def local_ready_status(
     aplica tanto en ``/status`` como en ``/catalog/lookup``, incluso cuando
     el .strm fija un release viejo.
     """
-    if status.get("stream_ready"):
+    # Si la fuente ya es local, no hay nada que rescatar. Si el estado viene
+    # de un torrent con buffer, sí: el .strm principal sin release debe
+    # anunciar la copia local/biblioteca que realmente sirve por defecto.
+    if (
+        status.get("stream_ready")
+        and str(status.get("source") or "") in ("library", "local", "local_seed")
+    ):
         return status
     try:
         resolution = resolver.resolve(key)
@@ -815,13 +821,11 @@ def asset_status(
     try:
         if release_id is not None:
             resolution = resolver.resolve_release(key, int(release_id))
-        elif release is not None and int(release["asset_id"]) == asset_id:
-            resolution = resolver.resolve_release(
-                key, int(release["id"])
-            )
         else:
-            # Pack compartido: el torrent pertenece a otro episodio. Se
-            # resuelve por el fichero activo de ESTE episodio.
+            # El .strm principal sin release usa la resolución por defecto
+            # (local/biblioteca primero), no el último torrent. En packs
+            # compartidos, `resolve` también usa el fichero activo de este
+            # episodio.
             resolution = resolver.resolve(key)
     except Exception:
         resolution = None
@@ -834,13 +838,23 @@ def asset_status(
     if resolution is not None and resolution.source == "library":
         qbit = None
 
+    # El .strm principal sin release resuelve a la biblioteca: no debe
+    # heredar el release del último torrent (calidad, tracker, info_hash) ni
+    # recomendarlo como si fuera la fuente principal.
+    main_is_library = (
+        release_id is None
+        and resolution is not None
+        and resolution.source == "library"
+    )
+
     info_hash = None
-    if release is not None and release["info_hash"]:
-        info_hash = release["info_hash"]
-    if torrent is not None:
-        info_hash = torrent["info_hash"] or info_hash
-    if resolution is not None and resolution.info_hash:
-        info_hash = resolution.info_hash
+    if not main_is_library:
+        if release is not None and release["info_hash"]:
+            info_hash = release["info_hash"]
+        if torrent is not None:
+            info_hash = torrent["info_hash"] or info_hash
+        if resolution is not None and resolution.info_hash:
+            info_hash = resolution.info_hash
     live = _live_torrent(qbit, info_hash)
 
     progress = 0.0
@@ -852,6 +866,8 @@ def asset_status(
         "library", "local_seed"
     ):
         progress = 1.0
+    if main_is_library:
+        progress = 1.0
 
     file_progress = None
     file_size = None
@@ -859,6 +875,8 @@ def asset_status(
     file_index = resolution.file_index if resolution is not None else None
     if file_index is None and file_row is not None:
         file_index = int(file_row["file_index"])
+    if main_is_library:
+        file_index = None
     if (
         live is not None
         and qbit is not None
@@ -887,15 +905,19 @@ def asset_status(
     )
 
     size = None
-    if file_size:
-        size = file_size
-    elif live is not None:
-        size = int(live.get("size") or 0) or None
-    if size is None and torrent is not None:
-        size = int(torrent["release_size"] or 0) or None
+    # Con la biblioteca como fuente principal no se hereda el tamaño del
+    # último torrent (puede ser otra versión, p. ej. el 4K de 67 GB) ni el
+    # del release: el tamaño real es el del fichero local que se reproduce.
+    if not main_is_library:
+        if file_size:
+            size = file_size
+        elif live is not None:
+            size = int(live.get("size") or 0) or None
+        if size is None and torrent is not None:
+            size = int(torrent["release_size"] or 0) or None
     if size is None and resolution is not None:
         size = resolution.size
-    if size is None and release is not None:
+    if size is None and release is not None and not main_is_library:
         size = int(release["size_bytes"] or 0) or None
 
     downloaded = None
@@ -1081,6 +1103,8 @@ def asset_status(
             )
 
     release_row = release if release is not None else None
+    if main_is_library:
+        release_row = None
     # En packs, el torrent pertenece a un episodio, pero el fichero activo
     # puede ser otro. Se devuelve el release del episodio si es válido para
     # este asset; así la app pide Prepare con el release_id correcto.
@@ -1203,6 +1227,13 @@ def asset_status(
         selection = dict(selection)
         selection["matched_release_id"] = int(release_id)
         selection["reason"] = "manual"
+    elif main_is_library:
+        # La fuente principal es la biblioteca; los releases quedan como
+        # alternativas individuales, no como recomendación del principal.
+        recommended_release_id = None
+        selection = dict(selection)
+        selection["matched_release_id"] = None
+        selection["reason"] = "library"
     # Una versión fijada que está muerta/blocked no puede quedarse en COLD
     # esperando piezas para siempre: se anuncia UNAVAILABLE con su id y se
     # entregan las alternativas para que Medusa ofrezca otra sin arrastrar

@@ -645,6 +645,9 @@ def export_strm(
             ]
         all_releases = {}
         library_available: dict[int, bool] = {}
+        library_paths: dict[int, set[str]] = {}
+        library_sizes: dict[int, dict[str, int | None]] = {}
+        release_paths: dict[int, dict[int, set[str]]] = {}
         for asset in assets:
             asset_id = int(asset["id"])
             all_releases[asset_id] = conn.execute(
@@ -660,26 +663,48 @@ def export_strm(
                 """,
                 (asset_id,),
             ).fetchall()
-            library_available[asset_id] = bool(
-                conn.execute(
-                    """
-                    SELECT 1 FROM library_files lf
-                    WHERE lf.kind = ? AND lf.tmdb = ?
-                      AND (
-                          ? = 'movie'
-                          OR (lf.season = ? AND lf.episode = ?)
-                      )
-                    LIMIT 1
-                    """,
-                    (
-                        asset["kind"],
-                        asset["tmdb"],
-                        asset["kind"],
-                        int(asset["season"] or 0),
-                        int(asset["episode"] or 0),
-                    ),
-                ).fetchone()
-            )
+            library_rows = conn.execute(
+                """
+                SELECT lf.path, lf.size_bytes FROM library_files lf
+                WHERE lf.kind = ? AND lf.tmdb = ?
+                  AND (
+                      ? = 'movie'
+                      OR (lf.season = ? AND lf.episode = ?)
+                  )
+                """,
+                (
+                    asset["kind"],
+                    asset["tmdb"],
+                    asset["kind"],
+                    int(asset["season"] or 0),
+                    int(asset["episode"] or 0),
+                ),
+            ).fetchall()
+            library_paths[asset_id] = {
+                str(row["path"]) for row in library_rows if row["path"]
+            }
+            library_sizes[asset_id] = {
+                str(row["path"]): row["size_bytes"]
+                for row in library_rows
+                if row["path"]
+            }
+            library_available[asset_id] = bool(library_paths[asset_id])
+            release_paths[asset_id] = {}
+            for row in conn.execute(
+                """
+                SELECT release_id, local_path, library_path
+                FROM torrent_files
+                WHERE asset_id = ? AND release_id IS NOT NULL
+                """,
+                (asset_id,),
+            ).fetchall():
+                paths = {
+                    str(value)
+                    for value in (row["local_path"], row["library_path"])
+                    if value
+                }
+                if paths:
+                    release_paths[asset_id][int(row["release_id"])] = paths
 
     for asset_row in assets:
         asset = dict(asset_row)
@@ -787,11 +812,24 @@ def export_strm(
             unchanged += 1
         ensure_nfo(asset, default)
 
-        if len(versions) > 1:
+        # Si el .strm principal se sirve desde la biblioteca/local, los
+        # releases son versiones adicionales aunque solo haya uno. Antes se
+        # exigía len(versions) > 1 y el local se quedaba sin variante.
+        default_is_local = bool(library_available.get(asset_id, False))
+        if len(versions) > 1 or (default_is_local and versions):
             for release, label in versions:
+                release_id = int(release["id"])
+                # No duplicar la versión cuyo fichero es el mismo que ya
+                # sirve el .strm principal desde la biblioteca.
+                if (
+                    default_is_local
+                    and release_paths.get(asset_id, {}).get(release_id)
+                    and release_paths[asset_id][release_id]
+                    & library_paths.get(asset_id, set())
+                ):
+                    continue
                 path = version_path(out, asset, label, naming_cfg=_naming_cfg, root_folders_by_id=_root_folders, series_settings_map=_ss_map)
                 expected.add(path)
-                release_id = int(release["id"])
                 path_directa = (
                     _direct_path(resolver, asset, release_id) if direct else None
                 )
@@ -801,6 +839,51 @@ def export_strm(
                     else play_url(asset["key"], base_url)
                     + f"&release={release_id}\n"
                 )
+                if not path.exists() or path.read_text(encoding="utf-8") != content:
+                    write_strm(path, content, root=out)
+                    versions_written += 1
+                    written_paths.append(str(path))
+
+            # Versión individual de la copia local/biblioteca. Usa el proxy
+            # actual (Real-Debrid incluido) y fuerza esa copia con
+            # `prefer=local`; no se escribe ninguna ruta directa.
+            release_file_paths: set[str] = set()
+            for paths in release_paths.get(asset_id, {}).values():
+                release_file_paths.update(paths)
+            for path_str in sorted(library_paths.get(asset_id, set())):
+                if path_str in release_file_paths:
+                    continue
+                size = library_sizes.get(asset_id, {}).get(path_str)
+                label = version_label(
+                    {"title": Path(path_str).name, "size_bytes": size}
+                )
+                if not label:
+                    label = safe_name(Path(path_str).stem)
+                # Mismo formato que las variantes de release: Jellyfin
+                # reconoce el sufijo con " - " y no con el separador "·".
+                label = safe_name(label.replace(" · ", " - "), "version")
+                local_label = label
+                path = version_path(
+                    out, asset, local_label,
+                    naming_cfg=_naming_cfg,
+                    root_folders_by_id=_root_folders,
+                    series_settings_map=_ss_map,
+                )
+                suffix = 1
+                while path in expected:
+                    suffix += 1
+                    local_label = (
+                        f"{label} Local" if suffix == 2
+                        else f"{label} Local {suffix}"
+                    )
+                    path = version_path(
+                        out, asset, local_label,
+                        naming_cfg=_naming_cfg,
+                        root_folders_by_id=_root_folders,
+                        series_settings_map=_ss_map,
+                    )
+                expected.add(path)
+                content = play_url(asset["key"], base_url) + "&prefer=local\n"
                 if not path.exists() or path.read_text(encoding="utf-8") != content:
                     write_strm(path, content, root=out)
                     versions_written += 1

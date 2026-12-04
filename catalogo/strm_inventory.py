@@ -72,7 +72,8 @@ def _scan(root: Path, db_path: Path | str) -> dict[str, Any]:
                     for sibling in path.parent.glob("*.strm")
                 )
             )
-            if query.get("release") or direct_version:
+            prefer_local = (query.get("prefer") or [""])[0].lower() == "local"
+            if query.get("release") or prefer_local or direct_version:
                 versions += 1
                 continue
             paths.add(str(path))

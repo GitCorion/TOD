@@ -1219,6 +1219,111 @@ def test_play_torrent_triggers_async_source_refresh_and_skips_local(tmp_path, mo
         thread.join(timeout=5)
 
 
+def test_play_main_strm_prefers_library_over_cold_release(tmp_path, monkeypatch):
+    """El .strm principal sin release no debe arrancar un torrent si hay local."""
+    from catalogo import http as http_module
+
+    db, content = build_db(tmp_path)
+    library_file = tmp_path / "library.mkv"
+    library_file.write_bytes(content)
+    conn_db = sqlite3.connect(db)
+    conn_db.execute("UPDATE releases SET seeders=5 WHERE id=2")
+    conn_db.execute(
+        "INSERT INTO library_files(kind,tmdb,season,episode,path,size_bytes,source) "
+        "VALUES(?,?,?,?,?,?,?)",
+        ("movie", 2, 0, 0, str(library_file), len(content), "radarr"),
+    )
+    conn_db.commit()
+    conn_db.close()
+
+    async_calls = []
+
+    def fake_async(self, key):
+        async_calls.append(key)
+
+    monkeypatch.setattr(http_module.CatalogHandler, "_search_sources_async", fake_async)
+    service = FakePlayService()
+    server = make_server("127.0.0.1", 0, db, play_service=service)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        conn.request(
+            "GET", "/play?key=movie%3Atmdb%3A2",
+            headers={"Range": "bytes=0-9"},
+        )
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        assert response.status == 206, body
+        assert body == content[:10]
+        assert async_calls == []
+        assert service.ensured == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_play_prefer_local_forces_library_and_fails_without_it(tmp_path, monkeypatch):
+    from catalogo import http as http_module
+
+    db, content = build_db(tmp_path)
+    library_file = tmp_path / "library.mkv"
+    library_file.write_bytes(content)
+    conn_db = sqlite3.connect(db)
+    conn_db.execute("UPDATE releases SET seeders=5 WHERE id=2")
+    conn_db.commit()
+    conn_db.close()
+
+    async_calls = []
+
+    def fake_async(self, key):
+        async_calls.append(key)
+
+    monkeypatch.setattr(http_module.CatalogHandler, "_search_sources_async", fake_async)
+    service = FakePlayService()
+    server = make_server("127.0.0.1", 0, db, play_service=service)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        conn.request("GET", "/play?key=movie%3Atmdb%3A2&prefer=local")
+        response = conn.getresponse()
+        body = json.loads(response.read().decode())
+        conn.close()
+        assert response.status == 503, body
+        assert body["error"] == "local_not_available"
+
+        conn_db = sqlite3.connect(db)
+        conn_db.execute(
+            "INSERT INTO library_files(kind,tmdb,season,episode,path,size_bytes,source) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("movie", 2, 0, 0, str(library_file), len(content), "radarr"),
+        )
+        conn_db.commit()
+        conn_db.close()
+
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        conn.request(
+            "GET", "/play?key=movie%3Atmdb%3A2&prefer=local",
+            headers={"Range": "bytes=0-9"},
+        )
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        assert response.status == 206, body
+        assert body == content[:10]
+        assert async_calls == []
+        assert service.ensured == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_status_explicit_release_keeps_cooldown_state(tmp_path):
     """Un release en cooldown debe anunciarse aunque exista fichero local."""
     db, _content = build_db(tmp_path)

@@ -390,6 +390,61 @@ def test_local_ready_status_with_frozen_release():
     assert status["stream_ready"] is False
 
 
+def test_local_ready_status_overrides_buffered_torrent():
+    """El .strm principal sin release debe anunciar la copia local."""
+    from catalogo.status import local_ready_status
+    from catalogo.resolver import Resolution
+
+    class LibraryResolver:
+        def resolve(self, key):
+            return Resolution(
+                key=key, asset_id=1, source="library", reason="library_file",
+                path="/mnt/fichier/Peliculas/Test/Test.mkv", size=1000,
+            )
+
+    status = {
+        "stream_ready": True,
+        "source": "torrent",
+        "release_id": 99,
+        "buffer_bytes": 500,
+    }
+    ready = local_ready_status(LibraryResolver(), "movie:tmdb:1", status)
+    assert ready["stream_ready"] is True
+    assert ready["source"] == "library"
+    assert ready["release_id"] is None
+    assert ready["state"] == "AVAILABLE"
+    # El estado original no se muta.
+    assert status["source"] == "torrent"
+
+
+def test_main_library_status_does_not_recommend_torrent(tmp_path):
+    db, _asset_id, _release_id = seed(tmp_path)
+    media = tmp_path / "Movie.mkv"
+    conn = sqlite3.connect(db)
+    # El release es otra versión mucho mayor (como un 4K): el estado del
+    # principal servido por biblioteca no debe heredar su tamaño.
+    conn.execute("UPDATE releases SET size_bytes=999999")
+    conn.execute(
+        "INSERT INTO library_files(kind,tmdb,season,episode,path,size_bytes,source) "
+        "VALUES('movie',1,0,0,?,?, 'radarr')",
+        (str(media), 1000),
+    )
+    conn.commit()
+    conn.close()
+
+    status = asset_status(db, "movie:tmdb:1")
+    assert status["source"] == "library"
+    assert status["release_id"] is None
+    assert status["quality"] is None
+    assert status["info_hash"] is None
+    assert status["progress"] == 1.0
+    assert status["stream_ready"] is True
+    assert status["size_bytes"] == 1000
+    assert status["downloaded_bytes"] == 1000
+    assert status["recommended_release_id"] is None
+    assert status["selection"]["matched_release_id"] is None
+
+
 def test_playback_state_preparing_and_startup_metrics(tmp_path):
     from datetime import datetime, timedelta, timezone
 

@@ -51,6 +51,29 @@ def test_inventory_counts_only_main_files(tmp_path):
     )
 
 
+def test_inventory_counts_prefer_local_as_version(tmp_path):
+    movie = {"kind": "movie", "title": "Peli", "year": 2024}
+    main = _touch(tmp_path, movie, "movie:tmdb:1")
+    local = main.with_name(f"{main.stem} - 1080p.strm")
+    local.write_text(
+        "http://example/play?key=movie%3Atmdb%3A1&download=0&prefer=local",
+        encoding="utf-8",
+    )
+    release = main.with_name(f"{main.stem} - 4K.strm")
+    release.write_text(
+        "http://example/play?key=movie%3Atmdb%3A1&download=0&release=123",
+        encoding="utf-8",
+    )
+
+    strm_inventory.invalidate(tmp_path)
+    inv = strm_inventory.inventory(tmp_path)
+    assert inv["movies"] == 1
+    assert inv["versions"] == 2
+    assert str(main) in inv["paths"]
+    assert str(local) not in inv["paths"]
+    assert str(release) not in inv["paths"]
+
+
 def test_inventory_missing_root_is_empty(tmp_path):
     missing = tmp_path / "nope"
     strm_inventory.invalidate(missing)
