@@ -120,6 +120,8 @@ class App:
         self.play_service = None
         self.play_error = None
         self.guard: StreamGuard | None = None
+        self._play_service_lock = threading.Lock()
+        self._play_service_attempt_at = 0.0
         self._build_play_service()
         handlers = dict(admin.JOB_HANDLERS)
         handlers["publish-now"] = self._job_publish
@@ -192,9 +194,9 @@ class App:
         keys = [str(value) for value in ctx.params.get("keys") or [] if value][:1000]
         if not keys:
             raise jobs.JobError("faltan keys")
-        if self.play_service is None:
+        if self.ensure_play_service() is None:
             raise jobs.JobError(
-                "reproducción no configurada: falta QBIT_PASS"
+                f"reproducción no configurada: {self.play_error or 'falta QBIT_PASS'}"
             )
         results = []
         for index, key in enumerate(keys):
@@ -297,7 +299,10 @@ class App:
             offset += span
         return result
 
+    PLAY_SERVICE_RETRY_SECONDS = 15.0
+
     def _build_play_service(self) -> None:
+        self._play_service_attempt_at = time.monotonic()
         if self.guard is not None:
             try:
                 self.guard.stop()
@@ -333,6 +338,21 @@ class App:
             self.play_service = None
             self.play_error = str(exc)[:250]
 
+    def ensure_play_service(self) -> Any | None:
+        """Reintenta inicializar PlayService si qBittorrent no estaba listo al arranque."""
+        if self.play_service is not None or not self.config.qbittorrent_pass:
+            return self.play_service
+        with self._play_service_lock:
+            if self.play_service is not None or not self.config.qbittorrent_pass:
+                return self.play_service
+            now = time.monotonic()
+            if (now - self._play_service_attempt_at) < self.PLAY_SERVICE_RETRY_SECONDS:
+                return None
+            self._build_play_service()
+            if self.play_service is not None:
+                LOG.info("play_service recuperado tras reconexión con qBittorrent")
+            return self.play_service
+
     def reload_config(self) -> Config:
         """Relee la configuración efectiva y reconstruye los clientes."""
         base = replace(self._base_config, db_path=self.db_path)
@@ -344,7 +364,8 @@ class App:
         runner = getattr(self, "runner", None)
         if runner is not None:
             runner.config = config
-        self._build_play_service()
+        with self._play_service_lock:
+            self._build_play_service()
         return config
 
     def qbit(self) -> tuple[QbittorrentClient | None, str | None]:
@@ -404,7 +425,7 @@ class Handler(PlaybackHandler):
 
     @property
     def play_service(self) -> Any | None:  # type: ignore[override]
-        return self.app.play_service
+        return self.app.ensure_play_service()
 
     def _auto_prepare_allowed(self, key: str, resolution: Any) -> bool:
         """Permite arrancar el prepare si Jellyfin está reproduciendo esto.

@@ -214,13 +214,18 @@ def handle(
             }
 
     if parts == ["system"] and not mutate:
+        play_service = (
+            app.ensure_play_service()
+            if hasattr(app, "ensure_play_service")
+            else app.play_service
+        )
         qbit, qbit_error = app.qbit()
         return 200, api_status.system_payload(
                 config=app.config,
                 db_path=app.db_path,
                 qbit=qbit,
                 qbit_error=qbit_error,
-                play_service=app.play_service,
+                play_service=play_service,
                 play_error=app.play_error,
                 token=app.token,
             )

@@ -652,3 +652,58 @@ def test_web_logs_endpoint_backdrop_and_static_views(tmp_path):
         server.shutdown()
         server.server_close()
         server.app.runner.stop()
+
+
+def test_ensure_play_service_recovers_after_qbit_startup(tmp_path, monkeypatch):
+    from catalogo import web
+
+    db, _movie_id, _release_id = seed(tmp_path)
+    config = config_for(tmp_path, db)
+    config = config.__class__(**{**config.__dict__, "qbittorrent_pass": "secret"})
+
+    attempts = 0
+
+    class FakeClient:
+        @classmethod
+        def from_config(cls, cfg):
+            return cls()
+
+        def app_version(self):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ConnectionRefusedError("qbit aun arrancando")
+            return "v5.1.4"
+
+    class FakeGuard:
+        def __init__(self, db_path, service):
+            self.started = False
+
+        def start(self):
+            self.started = True
+
+        def stop(self):
+            self.started = False
+
+    monkeypatch.setattr(web, "QbittorrentClient", FakeClient)
+    monkeypatch.setattr(web, "QbittorrentWriteClient", FakeClient)
+    monkeypatch.setattr(web, "StreamGuard", FakeGuard)
+    monkeypatch.setattr("catalogo.play_service.PlayService", lambda *a, **k: object())
+
+    app = web.App(config)
+    try:
+        assert app.play_service is None
+        assert "qbit aun arrancando" in (app.play_error or "")
+        # Durante el cooldown no reintenta todavía.
+        assert app.ensure_play_service() is None
+        assert attempts == 1
+        # Pasado el cooldown, recupera PlayService y limpia play_error.
+        app._play_service_attempt_at -= web.App.PLAY_SERVICE_RETRY_SECONDS + 1
+        assert app.ensure_play_service() is not None
+        assert app.play_error is None
+        assert attempts == 2
+    finally:
+        if app.guard is not None:
+            app.guard.stop()
+        app.scheduler.stop()
+        app.runner.stop()
