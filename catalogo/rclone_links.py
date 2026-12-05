@@ -27,7 +27,7 @@ from .config import Config
 DEFAULT_CONFIG_NAME = Path("rclone") / "rclone.conf"
 MOUNTS_FILE = Path("/proc/mounts")
 RCLONE_TIMEOUT = 25.0
-LINK_TIMEOUT = 12.0
+LINK_TIMEOUT = 30.0
 DISCOVER_TIMEOUT = 5.0
 LINK_TTL = 2 * 60 * 60
 _URL_RE = re.compile(r"https?://\S+")
@@ -41,6 +41,10 @@ _ESCAPES = {
 
 class RcloneError(RuntimeError):
     """rclone falló o el montaje no permite resolver la ruta."""
+
+    def __init__(self, message: str, *, timed_out: bool = False) -> None:
+        super().__init__(message)
+        self.timed_out = timed_out
 
 
 @dataclass(frozen=True)
@@ -188,7 +192,7 @@ def _rclone(
     except FileNotFoundError as exc:
         raise RcloneError("rclone no está instalado") from exc
     except subprocess.TimeoutExpired as exc:
-        raise RcloneError("rclone no respondió a tiempo") from exc
+        raise RcloneError("rclone no respondió a tiempo", timed_out=True) from exc
     if proc.returncode != 0:
         raise RcloneError(_clean_error(proc.stderr or proc.stdout))
     return proc.stdout.strip()
@@ -235,6 +239,19 @@ class CryptKey:
 
 _KEY_CACHE: dict[tuple[str, str, str], CryptKey] = {}
 _KEY_LOCK = threading.Lock()
+_KEY_INFLIGHT: dict[tuple[str, str, str], threading.Lock] = {}
+
+
+def _inflight_lock(
+    mapping: dict[Any, threading.Lock], guard: threading.Lock, key: Any
+) -> threading.Lock:
+    """Devuelve un lock dedicado por clave para evitar llamadas duplicadas."""
+    with guard:
+        lock = mapping.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            mapping[key] = lock
+        return lock
 
 
 def crypt_key(remote: str, config: Config | None = None) -> CryptKey:
@@ -252,19 +269,29 @@ def crypt_key(remote: str, config: Config | None = None) -> CryptKey:
         cached = _KEY_CACHE.get(key)
     if cached is not None:
         return cached
-    password = reveal(obscured, config_file=path)
-    if not password:
-        raise RcloneError(f"no se pudo revelar la contraseña de {remote}")
-    salt_text = values.get("password2", "")
-    salt = reveal(salt_text, config_file=path).encode("utf-8") if salt_text else None
-    result = CryptKey(password=password, salt=salt)
-    with _KEY_LOCK:
-        _KEY_CACHE[key] = result
-    return result
+    with _inflight_lock(_KEY_INFLIGHT, _KEY_LOCK, key):
+        with _KEY_LOCK:
+            cached = _KEY_CACHE.get(key)
+        if cached is not None:
+            return cached
+        password = reveal(obscured, config_file=path)
+        if not password:
+            raise RcloneError(f"no se pudo revelar la contraseña de {remote}")
+        salt_text = values.get("password2", "")
+        salt = (
+            reveal(salt_text, config_file=path).encode("utf-8")
+            if salt_text
+            else None
+        )
+        result = CryptKey(password=password, salt=salt)
+        with _KEY_LOCK:
+            _KEY_CACHE[key] = result
+        return result
 
 
 _LINK_CACHE: dict[tuple[str, str], tuple[float, str]] = {}
 _LINK_LOCK = threading.Lock()
+_LINK_INFLIGHT: dict[tuple[str, str], threading.Lock] = {}
 
 
 def public_link(
@@ -283,15 +310,22 @@ def public_link(
             cached = _LINK_CACHE.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
-    url = _rclone(
-        ["link", remote_path], config_file=path, timeout=LINK_TIMEOUT
-    )
-    url = url.splitlines()[-1].strip() if url else ""
-    if not url.startswith(("http://", "https://")):
-        raise RcloneError("rclone link no devolvió una URL")
-    with _LINK_LOCK:
-        _LINK_CACHE[key] = (now + ttl, url)
-    return url
+    with _inflight_lock(_LINK_INFLIGHT, _LINK_LOCK, key):
+        now = time.monotonic()
+        if not refresh:
+            with _LINK_LOCK:
+                cached = _LINK_CACHE.get(key)
+            if cached is not None and cached[0] > now:
+                return cached[1]
+        url = _rclone(
+            ["link", remote_path], config_file=path, timeout=LINK_TIMEOUT
+        )
+        url = url.splitlines()[-1].strip() if url else ""
+        if not url.startswith(("http://", "https://")):
+            raise RcloneError("rclone link no devolvió una URL")
+        with _LINK_LOCK:
+            _LINK_CACHE[key] = (time.monotonic() + ttl, url)
+        return url
 
 
 def invalidate_link(remote_path: str, config: Config | None = None) -> None:

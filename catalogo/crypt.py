@@ -113,6 +113,7 @@ class CryptReader:
         salt: bytes | None = None,
         *,
         cache_blocks: int = 8,
+        header: bytes | None = None,
     ) -> None:
         if size < 0:
             raise CryptError("tamaño en claro inválido")
@@ -120,10 +121,14 @@ class CryptReader:
         self.size = int(size)
         self._key = derive_key(password, salt)
         self._box = _secretbox(self._key)
-        header = _read_exact(fetch, 0, HEADER_SIZE)
-        if not is_crypt(header):
+        raw_header = (
+            header[:HEADER_SIZE]
+            if header is not None and len(header) >= HEADER_SIZE
+            else _read_exact(fetch, 0, HEADER_SIZE)
+        )
+        if not is_crypt(raw_header):
             raise CryptError("el contenido no tiene cabecera de rclone crypt")
-        self._nonce = int.from_bytes(header[8:HEADER_SIZE], "little")
+        self._nonce = int.from_bytes(raw_header[8:HEADER_SIZE], "little")
         self._cache: OrderedDict[int, bytes] = OrderedDict()
         self._cache_blocks = max(1, int(cache_blocks))
         self._lock = threading.Lock()

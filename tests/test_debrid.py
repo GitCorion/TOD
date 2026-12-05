@@ -339,6 +339,133 @@ def test_try_serve_falls_back_on_rclone_error(tmp_path, monkeypatch):
     assert debrid_stream.try_serve(_Handler(), config, resolution) is False
 
 
+def test_crypt_reader_uses_prefetched_header():
+    plain = b"abc" * 100
+    blob = _encrypt(plain, "pass")
+    calls = []
+
+    def fetch(offset, length):
+        calls.append((offset, length))
+        return blob[offset:offset + length]
+
+    reader = crypt.CryptReader(
+        fetch, len(plain), "pass", header=blob[:crypt.HEADER_SIZE]
+    )
+    assert calls == []
+    assert reader.read(0, 12) == plain[:12]
+
+
+def test_remote_file_probes_size_and_header_in_single_range(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append((request.get_method(), request.get_header("Range")))
+        return _Response(
+            b"RCLONE\x00\x00" + b"\x01" * 24,
+            status=206,
+            headers={"Content-Range": "bytes 0-31/2048"},
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    remote = debrid_stream.RemoteFile("https://rd.invalid/file")
+    assert remote.size == 2048
+    assert remote.initial_bytes == b"RCLONE\x00\x00" + b"\x01" * 24
+    assert calls == [("GET", "bytes=0-31")]
+
+
+def test_rclone_public_link_single_flight(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    rclone_links.clear_caches()
+    conf = tmp_path / "rclone.conf"
+    conf.write_text("[1crypt]\ntype = crypt\n", encoding="utf-8")
+    config = _config(tmp_path, rclone_config=conf)
+    calls = 0
+    lock = threading.Lock()
+
+    class Proc:
+        returncode = 0
+        stdout = "https://1fichier.invalid/single\n"
+        stderr = ""
+
+    def fake_run(*args, **kwargs):
+        nonlocal calls
+        with lock:
+            calls += 1
+        time.sleep(0.05)
+        return Proc()
+
+    monkeypatch.setattr(rclone_links.subprocess, "run", fake_run)
+    results = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(
+                rclone_links.public_link("1crypt:arr/a.mkv", config)
+            )
+        )
+        for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert calls == 1
+    assert results == ["https://1fichier.invalid/single"] * 4
+    rclone_links.clear_caches()
+
+
+def test_try_serve_does_not_retry_rclone_timeout(tmp_path, monkeypatch):
+    debrid_stream.clear_caches()
+    config = _prepare_debrid(tmp_path, monkeypatch, b"x" * 100)
+    calls = 0
+
+    def timeout_link(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise rclone_links.RcloneError("rclone no respondió a tiempo", timed_out=True)
+
+    monkeypatch.setattr(rclone_links, "public_link", timeout_link)
+    resolution = _resolution("/mnt/remote/timeout.mkv", 100)
+    assert debrid_stream.try_serve(_Handler(), config, resolution) is False
+    assert calls == 1
+
+
+def test_try_serve_pre_header_read_is_bounded_to_first_chunk(tmp_path, monkeypatch):
+    debrid_stream.clear_caches()
+    plain = b"a" * (200 * 1024)
+    blob = _encrypt(plain, "test-pass")
+    config = _prepare_debrid(tmp_path, monkeypatch, blob)
+    fetch_lengths = []
+
+    class TrackingHandler(_Handler):
+        def send_response(self, status):
+            # Al enviar la cabecera solo se debe haber leído FIRST_CHUNK.
+            self.lengths_before_headers = list(fetch_lengths)
+            super().send_response(status)
+
+    def tracking_remote(url):
+        inner = _fake_remote(blob)(url)
+        orig_fetch = inner.fetch
+
+        def tracked_fetch(offset, length):
+            fetch_lengths.append(length)
+            return orig_fetch(offset, length)
+
+        inner.fetch = tracked_fetch
+        return inner
+
+    monkeypatch.setattr(debrid_stream, "RemoteFile", tracking_remote)
+    resolution = _resolution("/mnt/remote/bounded.mkv", len(plain))
+    handler = TrackingHandler()
+    assert debrid_stream.try_serve(handler, config, resolution) is True
+    assert handler.wfile.getvalue() == plain
+    # Antes de send_response: cabecera mágica + header crypt + un solo bloque FIRST_CHUNK.
+    assert max(handler.lengths_before_headers) <= crypt.BLOCK_SIZE + crypt.MAC_SIZE
+    debrid_stream.clear_caches()
+
+
 # --- Real-Debrid ---------------------------------------------------------
 
 

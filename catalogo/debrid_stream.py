@@ -31,6 +31,7 @@ from .ranges import parse_range
 LOG = get_logger(__name__)
 
 FETCH_TIMEOUT = 25.0
+FIRST_CHUNK = crypt.BLOCK_SIZE
 STREAM_CHUNK = 8 * 1024 * 1024
 SOURCE_TTL = 15 * 60
 USER_AGENT = "TOD/1.0 (+rclone-debrid)"
@@ -73,7 +74,8 @@ class RemoteFile:
     def __init__(self, url: str, *, timeout: float = FETCH_TIMEOUT) -> None:
         self.url = url
         self.timeout = timeout
-        self.size = self._size()
+        self.initial_bytes: bytes | None = None
+        self.size = self._probe()
         self.etag = f'"rd-{self.size:x}"'
 
     def _request(self, start: int, length: int) -> urllib.request.Request:
@@ -87,7 +89,33 @@ class RemoteFile:
             },
         )
 
-    def _size(self) -> int:
+    def _probe(self) -> int:
+        # Una sola petición Range obtiene el tamaño total (Content-Range) y la
+        # cabecera de rclone crypt (32 bytes), evitando 2-3 idas y vueltas.
+        try:
+            with urllib.request.urlopen(
+                self._request(0, crypt.HEADER_SIZE), timeout=self.timeout
+            ) as response:
+                status = getattr(response, "status", 200)
+                body = response.read(crypt.HEADER_SIZE)
+                content_range = response.headers.get("Content-Range") or ""
+                if status == 206 and "/" in content_range:
+                    total = content_range.rsplit("/", 1)[1].strip()
+                    if total.isdigit() and int(total) > 0:
+                        self.initial_bytes = body
+                        return int(total)
+                if status == 200:
+                    length = int(response.headers.get("Content-Length") or 0)
+                    if 0 < length <= crypt.HEADER_SIZE and len(body) == length:
+                        self.initial_bytes = body
+                        return length
+                    if body:
+                        self.initial_bytes = body
+        except urllib.error.HTTPError:
+            pass
+        except (urllib.error.URLError, OSError) as exc:
+            raise StreamError(f"no se pudo consultar el enlace: {exc}") from None
+
         request = urllib.request.Request(
             self.url, method="HEAD", headers={"User-Agent": USER_AGENT}
         )
@@ -96,23 +124,11 @@ class RemoteFile:
                 size = int(response.headers.get("Content-Length") or 0)
                 if size > 0:
                     return size
-        except urllib.error.HTTPError:
-            pass
+        except urllib.error.HTTPError as exc:
+            raise StreamError(f"no se pudo consultar el enlace: HTTP {exc.code}") from None
         except (urllib.error.URLError, OSError) as exc:
             raise StreamError(f"no se pudo consultar el enlace: {exc}") from None
-        # Algunos hosts no permiten HEAD: se pide un byte y se lee Content-Range.
-        try:
-            with urllib.request.urlopen(
-                self._request(0, 1), timeout=self.timeout
-            ) as response:
-                content_range = response.headers.get("Content-Range") or ""
-                if "/" in content_range:
-                    total = content_range.rsplit("/", 1)[1].strip()
-                    if total.isdigit():
-                        return int(total)
-                return int(response.headers.get("Content-Length") or 0)
-        except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
-            raise StreamError(f"no se pudo consultar el enlace: {exc}") from None
+        raise StreamError("no se pudo consultar el enlace: tamaño desconocido")
 
     def fetch(self, offset: int, length: int) -> bytes:
         if length <= 0:
@@ -168,12 +184,15 @@ def _open_source(
     link = rclone_links.public_link(remote_path, config)
     direct = debrid.unrestrict(config, link)
     remote = RemoteFile(direct["download"])
-    head = remote.fetch(0, len(crypt.MAGIC))
+    head = getattr(remote, "initial_bytes", None)
+    if head is None or len(head) < len(crypt.MAGIC):
+        head = remote.fetch(0, len(crypt.MAGIC))
     if crypt.is_crypt(head):
         key = rclone_links.crypt_key(remote_name, config)
         size = _plain_size(reported_size, remote.size)
+        header = head[:crypt.HEADER_SIZE] if len(head) >= crypt.HEADER_SIZE else None
         reader = crypt.CryptReader(
-            remote.fetch, size, key.password, key.salt
+            remote.fetch, size, key.password, key.salt, header=header
         )
         return Source(
             remote=remote,
@@ -202,6 +221,16 @@ def _source_key(
 
 _SOURCE_CACHE: dict[tuple[str, str, int], tuple[float, Source]] = {}
 _SOURCE_LOCK = threading.Lock()
+_OPEN_LOCKS: dict[tuple[str, str, int], threading.Lock] = {}
+
+
+def _open_lock(key: tuple[str, str, int]) -> threading.Lock:
+    with _SOURCE_LOCK:
+        lock = _OPEN_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _OPEN_LOCKS[key] = lock
+        return lock
 
 
 def _cached_source(key: tuple[str, str, int]) -> Source | None:
@@ -241,7 +270,7 @@ def _read(source: Source, position: int, length: int) -> bytes:
 def _refresh_needed(exc: Exception) -> bool:
     """¿Merece la pena pedir otra URL pública y reintentar?"""
     if isinstance(exc, rclone_links.RcloneError):
-        return True
+        return not getattr(exc, "timed_out", False)
     if isinstance(exc, debrid.DebridError):
         # 24: fichero no disponible, 35: bloqueado. El resto (tráfico, IP,
         # token) no se arregla regenerando el enlace público.
@@ -277,8 +306,11 @@ def try_serve(
     for attempt in (1, 2):
         if source is None:
             try:
-                source = _open_source(config, remote_path, resolution.size)
-                _store_source(key, source)
+                with _open_lock(key):
+                    source = _cached_source(key)
+                    if source is None:
+                        source = _open_source(config, remote_path, resolution.size)
+                        _store_source(key, source)
             except crypt.CryptError as exc:
                 last_error = exc
                 break
@@ -352,9 +384,10 @@ def _send(
         handler.end_headers()
         return True
 
-    # Se lee el primer trozo ANTES de enviar cabeceras: si el enlace de RD
-    # caducó, todavía se puede reintentar o caer al montaje sin romper nada.
-    want = min(STREAM_CHUNK, length)
+    # Solo un bloque (64 KiB) antes de enviar cabeceras: valida el enlace
+    # y entrega el primer byte enseguida sin descargar 8 MiB por adelantado.
+    started_at = time.monotonic()
+    want = min(FIRST_CHUNK, length)
     try:
         first = _read(source, start, want)
     except (StreamError, crypt.CryptError) as exc:
@@ -362,6 +395,7 @@ def _send(
         return False
     if not first:
         return False
+    first_wait_ms = (time.monotonic() - started_at) * 1000
 
     handler.send_response(result.status)
     handler.send_header("Content-Type", media_type(str(Path(path))))
@@ -374,7 +408,6 @@ def _send(
     handler.send_header("X-Content-Type-Options", "nosniff")
     handler.end_headers()
 
-    started_at = time.monotonic()
     sent = 0
     position = start
     remaining = length
@@ -406,7 +439,7 @@ def _send(
                 end=end,
                 bytes_sent=sent,
                 duration_ms=(time.monotonic() - started_at) * 1000,
-                piece_wait_ms=0,
+                piece_wait_ms=first_wait_ms,
                 source="debrid",
                 qbit_calls=0,
                 stall=sent == 0,
