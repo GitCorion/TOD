@@ -302,6 +302,8 @@ class Config:
         """Raíces donde buscar ficheros de torrents, según la configuración."""
         values = (
             self.ondemand_save_path,
+            self.downloads_root / "radarr",
+            self.downloads_root / "tv-sonarr",
             self.downloads_root,
             self.catalog_library,
             self.effective_library_root(),

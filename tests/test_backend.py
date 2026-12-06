@@ -416,3 +416,45 @@ def test_readding_removed_torrent_resets_state_to_waiting(tmp_path):
     ).fetchone()[0]
     conn.close()
     assert state == "waiting"
+
+
+def test_existing_arr_torrent_keeps_real_save_path_in_handle_and_db(tmp_path, monkeypatch):
+    from catalogo.config import Config
+
+    monkeypatch.setenv("CATALOGO_DOWNLOADS_ROOT", str(tmp_path / "descargas"))
+    cfg = Config.from_env()
+    roots = cfg.content_roots()
+    assert str(tmp_path / "descargas" / "radarr") in roots
+    assert str(tmp_path / "descargas" / "tv-sonarr") in roots
+
+    db, key, _ = seed(tmp_path, kind="movie")
+    client = FakeQbit(
+        files=[{"index": 0, "name": "Movie.mkv", "size": 1000}],
+        existing=[
+            {
+                "hash": info_hash(TORRENT),
+                "state": "downloading",
+                "progress": 0.05,
+                "save_path": "/mnt/descargas/radarr",
+                "content_path": "/mnt/descargas/radarr/Movie.mkv",
+            }
+        ],
+    )
+    result = prepare_download(
+        str(db),
+        key,
+        client,
+        torrent_bytes=TORRENT,
+        save_path="/mnt/descargas/ondemand",
+    )
+    assert result["save_path"] == "/mnt/descargas/radarr"
+    with sqlite3.connect(db) as conn:
+        tor_save = conn.execute(
+            "SELECT save_path FROM torrents WHERE info_hash = ?",
+            (info_hash(TORRENT),),
+        ).fetchone()[0]
+        local_path = conn.execute(
+            "SELECT local_path FROM torrent_files WHERE asset_id = 1"
+        ).fetchone()[0]
+    assert tor_save == "/mnt/descargas/radarr"
+    assert local_path == "/mnt/descargas/radarr/Movie.mkv"

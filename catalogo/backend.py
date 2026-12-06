@@ -472,6 +472,18 @@ def prepare_download(
     # paused; si ya existía, se respeta su estado. Pausar/reanudar en cada
     # Range provoca announces duplicados y el tracker bloquea por intervalo.
     files = _wait_files(client, hash_)
+    effective_save_path = save_path
+    adopted_save_path: str | None = None
+    if existing is not None:
+        existing_save = str(existing.get("save_path") or "").strip()
+        if existing_save:
+            effective_save_path = existing_save
+        elif len(files) == 1:
+            content_path = str(existing.get("content_path") or "").strip()
+            if content_path:
+                effective_save_path = str(Path(content_path).parent)
+        if effective_save_path != save_path:
+            adopted_save_path = effective_save_path
     target = select_target(files, media)
     target_index = int(target.get("index") or 0)
     priorities = priorities_for(
@@ -525,11 +537,11 @@ def prepare_download(
                 hash_,
                 release["id"],
                 release["tracker"],
-                save_path,
+                effective_save_path,
                 current.isoformat(),
                 current.isoformat(),
                 category,
-                save_path,
+                effective_save_path,
             ),
         )
         torrent_row = conn.execute(
@@ -540,7 +552,7 @@ def prepare_download(
             index = int(item.get("index") or 0)
             rel_path = item.get("name") or ""
             size = int(item.get("size") or 0)
-            local_path = str(Path(save_path) / rel_path)
+            local_path = str(Path(effective_save_path) / rel_path)
             asset_id = int(media["id"]) if index == target_index else None
             existing_file = conn.execute(
                 "SELECT id FROM torrent_files WHERE torrent_id = ? AND file_index = ?",
@@ -601,7 +613,7 @@ def prepare_download(
     if force or started:
         client.resume(hash_)
         client.set_force_start(hash_, True)
-    return {
+    handle: dict[str, Any] = {
         "media_id": media["media_id"],
         "info_hash": hash_,
         "release_id": int(release["id"]),
@@ -613,3 +625,6 @@ def prepare_download(
         "forced": bool(force),
         "already_running": bool(existing is not None and not was_paused),
     }
+    if adopted_save_path is not None:
+        handle["save_path"] = adopted_save_path
+    return handle
