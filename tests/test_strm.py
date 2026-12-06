@@ -622,3 +622,23 @@ def test_pack_torrent_exports_versions_for_all_episodes(tmp_path):
     e02_files = sorted(p.name for p in (out_dir / "series" / "Demo (2026)" / "Season 01").glob("*S01E02*.strm"))
     assert "Demo S01E02 - 1080p - H.264.strm" in e02_files
     assert "Demo S01E02 - 4K - HEVC - DV.strm" in e02_files
+
+
+def test_duplicate_version_label_prefixes_release_id_with_r(tmp_path):
+    from catalogo.db import connect, migrate
+    from catalogo.strm import export_strm
+
+    db_path = tmp_path / "tod.db"
+    out_dir = tmp_path / "strm"
+    with connect(db_path) as conn:
+        migrate(conn, Path(__file__).resolve().parents[1] / "catalogo" / "migrations")
+        conn.execute("INSERT INTO media_items(id, key, kind, tmdb, title, year) VALUES (1, 'movie:tmdb:157336', 'movie', 157336, 'Interstellar', 2014)")
+        conn.execute("INSERT INTO releases(id, asset_id, tracker, title, quality, codec, audio, health, seeders) VALUES (2037, 1, 'T1', 'Interstellar 1080p', '1080p', 'HEVC', 'castellano', 'alive', 20)")
+        conn.execute("INSERT INTO releases(id, asset_id, tracker, title, quality, codec, audio, health, seeders) VALUES (2038, 1, 'T2', 'Interstellar 1080p alt', '1080p', 'HEVC', 'castellano', 'alive', 10)")
+        conn.commit()
+
+    report = export_strm(db_path, out_dir, versions_filter="alive")
+    assert report["versions_written"] == 2
+    files = sorted(p.name for p in (out_dir / "movies" / "Interstellar (2014)").glob("*.strm"))
+    assert any("[r2038]" in name for name in files)
+    assert not any("[2038]" in name for name in files)

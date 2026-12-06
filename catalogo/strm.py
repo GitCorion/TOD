@@ -289,6 +289,9 @@ def _nfo(asset: dict, *, rich: bool = False) -> tuple[Path, str] | None:
         ]
         if year:
             body.append(f"  <year>{int(year)}</year>")
+        premiered = str(asset.get("release_date") or "").strip()[:10]
+        if premiered:
+            body.append(f"  <premiered>{xml_escape(premiered)}</premiered>")
         if tmdb:
             body.append(f"  <tmdbid>{int(tmdb)}</tmdbid>")
         if rich:
@@ -304,6 +307,9 @@ def _nfo(asset: dict, *, rich: bool = False) -> tuple[Path, str] | None:
     ]
     if year:
         body.append(f"  <year>{int(year)}</year>")
+    premiered = str(asset.get("release_date") or asset.get("air_date") or "").strip()[:10]
+    if premiered:
+        body.append(f"  <premiered>{xml_escape(premiered)}</premiered>")
     if tmdb:
         body.append(f"  <tmdbid>{int(tmdb)}</tmdbid>")
     if asset.get("tvdb_id"):
@@ -463,9 +469,9 @@ def _versions(
             base = f"{_quality(release['quality'])} {release_id}".strip()
         label = safe_name(base.replace(" · ", " - "), "version")
         if label in used:
-            label = safe_name(f"{label} [{release_id}]", "version")
+            label = safe_name(f"{label} [r{release_id}]", "version")
         while label in used:
-            label = safe_name(f"{label} [{release_id}]", "version")
+            label = safe_name(f"{label} [r{release_id}]", "version")
         used.add(label)
         result.append((release, label))
     return result
