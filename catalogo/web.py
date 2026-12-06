@@ -37,6 +37,7 @@ from . import (
     jobs,
     ondemand,
     queries,
+    webhooks,
 )
 from . import (
     api_dashboard,
@@ -470,6 +471,13 @@ class Handler(PlaybackHandler):
                 # Mismo proceso y mismo motor: la web y el proxy comparten
                 # resolver, base de datos y PlayService.
                 return PlaybackHandler._serve(self, head)
+            if path in (
+                "/webhooks/arr",
+                "/webhooks/radarr",
+                "/webhooks/sonarr",
+                "/webhooks/seer",
+            ):
+                return self._handle_webhook(params, mutate=mutate, head=head)
             if mutate:
                 self._check_mutation()
             if path == "/" or path == "/index.html":
@@ -644,6 +652,20 @@ class Handler(PlaybackHandler):
             return self._json(200, [], head=head)
         LOG.warning("trailarr bridge 404: %s", path)
         raise WebError(404, "no encontrado")
+
+    def _handle_webhook(
+        self, params: dict[str, str], *, mutate: bool, head: bool
+    ) -> None:
+        if not mutate:
+            raise WebError(405, "usa POST")
+        if not webhooks.authorize(self.app.token, self.headers, params):
+            raise WebError(401, "API key inválida")
+        body = self._body() if not head else {}
+        status, payload = webhooks.handle_arr_webhook(
+            self.app, body, client_ip=self.client_address[0]
+        )
+        ondemand.invalidate_caches()
+        return self._json(status, payload, head=head)
 
     def _body(self) -> dict[str, Any]:
         try:

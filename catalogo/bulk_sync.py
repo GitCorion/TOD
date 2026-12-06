@@ -146,8 +146,13 @@ def _select_assets(
           AND a.status = 'COLD'
           AND NOT EXISTS (
               SELECT 1 FROM torrent_files f
+              LEFT JOIN torrents t ON t.id = f.torrent_id
               WHERE f.asset_id = a.id
                 AND f.state NOT IN ('evicted', 'missing')
+                AND NOT (
+                    COALESCE(t.category, '') IN ('radarr', 'tv-sonarr')
+                    AND f.state NOT IN ('ready', 'archived', 'seeding', 'complete')
+                )
           )
           AND NOT EXISTS (
               SELECT 1 FROM library_files lf
@@ -349,6 +354,84 @@ def _upsert_release(
         (asset_id,) + values[:1] + (guid,) + values[1:] + (source, privacy),
     )
     return "inserted"
+
+
+def import_arr_release(
+    db_path,
+    key: str,
+    release: dict,
+    *,
+    info_hash: str | None = None,
+    source: str = "radarr",
+    is_pack: bool = False,
+) -> dict[str, str | int | None]:
+    """Registra la fuente capturada por Radarr/Sonarr (webhook Grab) en `releases`."""
+    title = str(
+        release.get("releaseTitle") or release.get("title") or ""
+    ).strip()
+    tracker = str(
+        release.get("indexer") or release.get("tracker") or source
+    ).strip()
+    size = int(release.get("size") or 0)
+    clean_hash = (info_hash or release.get("infoHash") or "").strip().lower() or None
+    if not title or size <= 0:
+        return {"outcome": "skipped", "reason": "sin_titulo_o_tamano"}
+    now = datetime.now(timezone.utc).isoformat()
+    with closing(connect(db_path)) as conn:
+        asset = conn.execute(
+            "SELECT id, kind, season, episode FROM media_items "
+            "WHERE key = ? OR media_id = ? LIMIT 1",
+            (key, key),
+        ).fetchone()
+        if asset is None:
+            return {"outcome": "skipped", "reason": "asset_not_found"}
+        policy_row = conn.execute(
+            "SELECT privacy FROM tracker_policies WHERE tracker = ? LIMIT 1",
+            (tracker,),
+        ).fetchone()
+        privacy = (
+            str(policy_row["privacy"])
+            if policy_row is not None and policy_row["privacy"]
+            else "private"
+        )
+        payload = {
+            "title": title,
+            "size": size,
+            "seeders": max(1, int(release.get("seeders") or 1)),
+            "peers": int(release.get("peers") or 0),
+            "infoHash": clean_hash,
+            "guid": clean_hash or release.get("guid") or title,
+            "downloadUrl": release.get("downloadUrl") or None,
+            "infoUrl": release.get("infoUrl") or None,
+        }
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            outcome = _upsert_release(
+                conn,
+                int(asset["id"]),
+                tracker,
+                payload,
+                now,
+                is_pack=is_pack,
+                season=(
+                    int(asset["season"] or 0)
+                    if asset["kind"] == "series"
+                    else None
+                ),
+                episode=(
+                    int(asset["episode"] or 0)
+                    if asset["kind"] == "series"
+                    else None
+                ),
+                privacy=privacy,
+                source=source,
+            )
+            reconcile_privacy(conn, tracker, privacy)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return {"outcome": outcome, "tracker": tracker, "title": title}
 
 
 def _jackett_item(item: dict, tracker: str) -> dict:

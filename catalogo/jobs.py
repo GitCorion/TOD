@@ -255,8 +255,11 @@ class JobContext:
 JobHandler = Callable[[JobContext], dict[str, Any]]
 
 
+FAST_KINDS = frozenset({"arr-sync-item"})
+
+
 class JobRunner:
-    """Un único hilo trabajador; la cola vive en SQLite."""
+    """Ejecuta trabajos en cola SQLite; `arr-sync-item` usa un carril rápido dedicado."""
 
     def __init__(
         self,
@@ -268,23 +271,36 @@ class JobRunner:
         self.config = config
         self.handlers = dict(handlers)
         self._queue: queue.Queue[int | None] = queue.Queue()
+        self._fast_queue: queue.Queue[int | None] = queue.Queue()
         self._events: dict[int, threading.Event] = {}
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._fast_thread: threading.Thread | None = None
         self._stopping = threading.Event()
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
         self._stopping.clear()
-        self._thread = threading.Thread(
-            target=self._loop, name="catalogo-jobs", daemon=True
-        )
-        self._thread.start()
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(
+                target=self._loop,
+                args=(self._queue,),
+                name="catalogo-jobs",
+                daemon=True,
+            )
+            self._thread.start()
+        if self._fast_thread is None or not self._fast_thread.is_alive():
+            self._fast_thread = threading.Thread(
+                target=self._loop,
+                args=(self._fast_queue,),
+                name="catalogo-jobs-fast",
+                daemon=True,
+            )
+            self._fast_thread.start()
 
     def stop(self) -> None:
         self._stopping.set()
         self._queue.put(None)
+        self._fast_queue.put(None)
 
     def submit(
         self,
@@ -303,7 +319,8 @@ class JobRunner:
             requested_by=requested_by,
             allow_duplicate=allow_duplicate,
         )
-        self._queue.put(job_id)
+        target = self._fast_queue if kind in FAST_KINDS else self._queue
+        target.put(job_id)
         return job_id
 
     def cancel(self, job_id: int) -> dict[str, Any] | None:
@@ -313,9 +330,10 @@ class JobRunner:
             event.set()
         return cancel_job(self.db_path, job_id)
 
-    def _loop(self) -> None:
+    def _loop(self, job_queue: queue.Queue[int | None] | None = None) -> None:
+        q = job_queue or self._queue
         while not self._stopping.is_set():
-            job_id = self._queue.get()
+            job_id = q.get()
             if job_id is None:
                 break
             job = get_job(self.db_path, job_id)

@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from catalogo.config import Config
-from catalogo.jellyfin import notify_updated
+from catalogo.jellyfin import notify_medusa_refresh, notify_updated
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "catalogo" / "migrations"
 
@@ -85,4 +85,36 @@ def test_playing_keys_maps_strm_paths(tmp_path):
     ]
     assert playing_keys(_config(tmp_path), sessions=sessions) == {
         "movie:tmdb:1"
+    }
+
+
+def test_notify_medusa_refresh_posts_paths(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeResponse:
+        def read(self):
+            return b'{"ok": true, "refreshed": 1}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, timeout=20):
+        captured["url"] = request.full_url
+        captured["payload"] = json.loads(request.data)
+        return FakeResponse()
+
+    monkeypatch.setattr(
+        "catalogo.jellyfin.urllib.request.urlopen", fake_urlopen
+    )
+    path = tmp_path / "catalogo" / "movies" / "Ong Bak (2003)" / "Ong Bak (2003).strm"
+    result = notify_medusa_refresh(_config(tmp_path), [path], added_at="2026-12-06T09:50:00Z")
+    assert result["ok"] is True
+    assert result["refreshed"] == 1
+    assert captured["url"].endswith("/Medusa/Library/Refresh")
+    assert captured["payload"] == {
+        "paths": [str(path)],
+        "added_at": "2026-12-06T09:50:00Z",
     }

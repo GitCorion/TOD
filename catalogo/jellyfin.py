@@ -25,7 +25,13 @@ class JellyfinError(RuntimeError):
     pass
 
 
-def _post(config: Config, path: str, payload: dict[str, Any]) -> Any:
+def _post(
+    config: Config,
+    path: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> Any:
     if not config.jellyfin_api_key:
         raise JellyfinError("sin API key de Jellyfin")
     url = f"{config.jellyfin_url.rstrip('/')}{path}"
@@ -42,7 +48,7 @@ def _post(config: Config, path: str, payload: dict[str, Any]) -> Any:
     )
     try:
         with urllib.request.urlopen(
-            request, timeout=DEFAULT_TIMEOUT
+            request, timeout=timeout
         ) as response:
             raw = response.read()
     except urllib.error.HTTPError as exc:
@@ -83,6 +89,33 @@ def notify_updated(
     except JellyfinError as exc:
         return {"ok": False, "reason": str(exc)[:200]}
     return {"ok": True, "paths": len(clean), "update_type": update_type}
+
+
+def notify_medusa_refresh(
+    config: Config,
+    paths: Iterable[str | Path],
+    *,
+    added_at: str | None = None,
+) -> dict[str, Any]:
+    """Solicita al plugin Medusa en Jellyfin un refresco puntual de rutas."""
+    clean = [str(path) for path in paths if str(path)]
+    if not clean:
+        return {"ok": False, "reason": "sin_rutas"}
+    if not config.jellyfin_api_key:
+        return {"ok": False, "reason": "sin_api_key"}
+    payload: dict[str, Any] = {"paths": clean[:500]}
+    if added_at:
+        payload["added_at"] = str(added_at)
+    try:
+        resp = _post(
+            config,
+            "/Medusa/Library/Refresh",
+            payload,
+            timeout=45.0,
+        )
+    except JellyfinError as exc:
+        return {"ok": False, "reason": str(exc)[:200]}
+    return {"ok": True, **(resp if isinstance(resp, dict) else {})}
 
 
 def playing_keys(

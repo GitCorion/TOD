@@ -154,6 +154,15 @@ class RadarrClient(_ArrClient):
         data = self._request("/movie")
         return data if isinstance(data, list) else []
 
+    def movie_by_id(self, movie_id: int) -> dict | None:
+        try:
+            data = self._request(f"/movie/{int(movie_id)}")
+        except ArrError as exc:
+            if "HTTP 404" in str(exc):
+                return None
+            raise
+        return data if isinstance(data, dict) else None
+
     def queue(self, *, page_size: int = 1000) -> dict:
         return self._queue(
             "includeUnknownMovieItems", page_size=page_size
@@ -213,6 +222,15 @@ class SonarrClient(_ArrClient):
     def series(self) -> list[dict]:
         data = self._request("/series")
         return data if isinstance(data, list) else []
+
+    def series_by_id(self, series_id: int) -> dict | None:
+        try:
+            data = self._request(f"/series/{int(series_id)}")
+        except ArrError as exc:
+            if "HTTP 404" in str(exc):
+                return None
+            raise
+        return data if isinstance(data, dict) else None
 
     def queue(self, *, page_size: int = 1000) -> dict:
         return self._queue(

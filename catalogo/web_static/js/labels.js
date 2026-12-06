@@ -79,6 +79,7 @@ export const JOB_LABELS = {
   'prune-library': 'Limpiar .strm de Radarr/Sonarr',
   'sync-library': 'Escanear ficheros de Radarr/Sonarr',
   'arr-mirror': 'Espejo Radarr/Sonarr',
+  'arr-sync-item': 'Webhook Radarr/Sonarr',
   metadata: 'Actualizar metadatos',
   monitor: 'Buscar monitorizados',
   'fallback-sweep': 'Respaldo de Radarr/Sonarr',
@@ -128,6 +129,7 @@ export const EVENT_LABELS = {
   'web.release_health': 'Salud del release',
   'web.intake_torrent': 'Torrent manual añadido',
   'web.prepare': 'Preparación de reproducción',
+  'webhook.arr': 'Webhook Radarr/Sonarr',
 };
 
 export const CAPABILITY_LABELS = {

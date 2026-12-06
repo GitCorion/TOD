@@ -76,3 +76,45 @@ def test_internal_jobs_can_be_hidden(tmp_path):
         "attention-check",
         "publish-now",
     }
+
+
+def test_arr_sync_item_runs_on_fast_lane_while_backfill_blocks_main_queue(tmp_path):
+    import threading
+    import time
+
+    db = tmp_path / "tod.db"
+    init_db(db, MIGRATIONS)
+    started_backfill = threading.Event()
+    release_backfill = threading.Event()
+    fast_done = threading.Event()
+
+    def handle_backfill(_ctx):
+        started_backfill.set()
+        release_backfill.wait(timeout=5)
+        return {"ok": True}
+
+    def handle_arr_sync(_ctx):
+        fast_done.set()
+        return {"ok": True}
+
+    runner = jobs.JobRunner(
+        db,
+        object(),
+        {"backfill": handle_backfill, "arr-sync-item": handle_arr_sync},
+    )
+    runner.start()
+    try:
+        backfill_id = runner.submit("backfill")
+        assert started_backfill.wait(timeout=2)
+        fast_id = runner.submit("arr-sync-item", {"tmdb": 400160}, allow_duplicate=True)
+        assert fast_done.wait(timeout=2)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if jobs.get_job(db, fast_id)["state"] == "ok":
+                break
+            time.sleep(0.02)
+        assert jobs.get_job(db, fast_id)["state"] == "ok"
+        assert jobs.get_job(db, backfill_id)["state"] == "running"
+    finally:
+        release_backfill.set()
+        runner.stop()

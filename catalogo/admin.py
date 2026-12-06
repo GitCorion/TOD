@@ -9,29 +9,36 @@ from __future__ import annotations
 
 import time
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .abandon import abandon_idle
 from .arr import RadarrClient, SonarrClient
 from .arr_mirror import (
     mirror_library,
+    mirror_single_movie,
+    mirror_single_series,
     pending_publish_keys,
     pending_source_keys,
+    remove_single_movie,
+    remove_single_series,
 )
 from .attention import run_checks as attention_run_checks
 from .backfill import run_backfill
 from .bridge import bridge_downloads
 from .broken import clean_broken
-from .bulk_sync import sync_sources
+from .bulk_sync import import_arr_release, sync_sources
 from .config import Config
 from .dead import clean_dead
 from .evict import evict_completed
 from .health_worker import run as health_run
 from .jackett import JackettClient, JackettError
-from .jellyfin import notify_updated as jellyfin_notify
+from .jellyfin import (
+    notify_medusa_refresh,
+    notify_updated as jellyfin_notify,
+)
 from .jobs import JobContext, JobError
-from .library_sync import sync_library
+from .library_sync import sync_library, sync_movie_file, sync_series_files
 from .metadata import backfill as metadata_backfill
 from .mover import move_completed
 from .prune import prune_library
@@ -43,7 +50,7 @@ from .qbit_limits import (
     apply_limits,
     limits_from_kbps,
 )
-from .qbit_sync import sync as qbit_sync
+from .qbit_sync import sync as qbit_sync, sync_single_hash
 from .qbittorrent import QbittorrentClient, QbittorrentError
 from .qbit_write import QbittorrentWriteClient
 from .repair import repair_torrents
@@ -1701,44 +1708,8 @@ def _publish_arr_strm(config: Config, keys: list[str]) -> dict[str, Any]:
     if paths:
         invalidate(config.catalog_library)
         jellyfin_notify(config, paths[:500])
+        notify_medusa_refresh(config, paths[:500])
     return {"queued_keys": len(keys), "published": len(paths)}
-
-
-def _prune_arr_strm(config: Config, keys: list[str]) -> dict[str, Any]:
-    """Poda el .strm de TOD cuando el *arr ya tiene el fichero importado."""
-    from contextlib import closing
-
-    from .db import connect
-    from .strm import prune_key
-    from .strm_inventory import invalidate
-
-    if not keys:
-        return {"done_keys": 0, "removed": 0}
-    removed: list[str] = []
-    for key in keys[:500]:
-        with closing(connect(config.db_path)) as conn:
-            row = conn.execute(
-                """
-                SELECT 1 FROM media_items m
-                JOIN library_files lf
-                  ON lf.kind = m.kind AND lf.tmdb = m.tmdb
-                WHERE (m.key = ? OR m.media_id = ?)
-                  AND (
-                      m.kind = 'movie'
-                      OR (lf.season = m.season AND lf.episode = m.episode)
-                  )
-                LIMIT 1
-                """,
-                (key, key),
-            ).fetchone()
-        if row is None:
-            continue
-        removed.extend(
-            prune_key(str(config.db_path), config.catalog_library, key)
-        )
-    if removed:
-        invalidate(config.catalog_library)
-    return {"done_keys": len(keys), "removed": len(removed)}
 
 
 def _prune_lost_strm(config: Config, keys: list[str] | set[str]) -> dict[str, Any]:
@@ -1782,10 +1753,9 @@ def job_qbit_sync(ctx: JobContext) -> dict[str, Any]:
                 changed,
                 base_url=ctx.config.playback_base_url,
             )
-        if keys:
-            summary["strm"] = _publish_arr_strm(ctx.config, keys)
-        if done:
-            summary["prune_strm"] = _prune_arr_strm(ctx.config, done)
+        publish_keys = list(dict.fromkeys([*keys, *done]))
+        if publish_keys:
+            summary["strm"] = _publish_arr_strm(ctx.config, publish_keys)
         if lost:
             summary["prune_lost_strm"] = _prune_lost_strm(ctx.config, lost)
     ctx.report("qBittorrent sincronizado", progress=0.95)
@@ -1918,6 +1888,458 @@ def job_library(ctx: JobContext) -> dict[str, Any]:
     return rep
 
 
+def _needs_source_search(db_path, key: str) -> bool:
+    """True si el título no tiene fichero local ni release vivo de Prowlarr/Jackett."""
+    from contextlib import closing
+    from datetime import date
+
+    from .db import connect
+
+    today = date.today().isoformat()
+    with closing(connect(db_path)) as conn:
+        row = conn.execute(
+            """
+            SELECT m.id, m.kind, m.tmdb, m.season, m.episode,
+                   m.release_date, m.air_date
+            FROM media_items m
+            WHERE m.key = ? OR m.media_id = ?
+            LIMIT 1
+            """,
+            (key, key),
+        ).fetchone()
+        if row is None:
+            return False
+        if row["kind"] == "movie" and row["release_date"] and str(row["release_date"]) > today:
+            return False
+        if row["kind"] == "series" and row["air_date"] and str(row["air_date"]) > today:
+            return False
+        asset_id = int(row["id"])
+        has_library = conn.execute(
+            """
+            SELECT 1 FROM library_files lf
+            WHERE lf.kind = ? AND lf.tmdb = ?
+              AND (? = 'movie' OR (lf.season = ? AND lf.episode = ?))
+            LIMIT 1
+            """,
+            (
+                row["kind"],
+                row["tmdb"],
+                row["kind"],
+                int(row["season"] or 0),
+                int(row["episode"] or 0),
+            ),
+        ).fetchone()
+        if has_library:
+            return False
+        has_file = conn.execute(
+            """
+            SELECT 1 FROM torrent_files f
+            WHERE f.asset_id = ?
+              AND f.state IN ('ready', 'archived', 'seeding', 'complete')
+            LIMIT 1
+            """,
+            (asset_id,),
+        ).fetchone()
+        if has_file:
+            return False
+        has_alive = conn.execute(
+            """
+            SELECT 1 FROM releases r
+            WHERE r.asset_id = ?
+              AND r.health = 'alive'
+              AND COALESCE(r.seeders, 0) > 0
+              AND r.source IN ('prowlarr', 'jackett')
+            LIMIT 1
+            """,
+            (asset_id,),
+        ).fetchone()
+        return has_alive is None
+
+
+def _snapshot_strm_paths(db_path: str, out_dir, keys: list[str]) -> dict[str, Any]:
+    """Calcula la ruta `.strm` actual de cada clave antes de actualizar su título."""
+    from contextlib import closing
+
+    from . import naming as naming_mod
+    from .db import connect
+    from .strm import strm_path
+
+    if not keys:
+        return {}
+    naming_cfg = naming_mod.load_naming_settings(db_path)
+    root_folders = {rf["id"]: rf for rf in naming_mod.list_root_folders(db_path)}
+    ss_map: dict[int, dict] = {}
+    with closing(connect(db_path)) as conn:
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='series_settings'"
+        ).fetchone():
+            for r in conn.execute("SELECT * FROM series_settings").fetchall():
+                ss_map[int(r["tmdb"])] = dict(r)
+        result: dict[str, Any] = {}
+        for key in keys:
+            row = conn.execute(
+                "SELECT * FROM media_items WHERE key = ? OR media_id = ? LIMIT 1",
+                (key, key),
+            ).fetchone()
+            if row is not None:
+                result[str(row["key"])] = strm_path(
+                    out_dir,
+                    dict(row),
+                    naming_cfg=naming_cfg,
+                    root_folders_by_id=root_folders,
+                    series_settings_map=ss_map,
+                )
+        return result
+
+
+def _localize_arr_title(db_path: str, config: Config, kind: str, tmdb: int | None) -> None:
+    """Completa el título localizado en español desde TMDB si hay API key."""
+    if not tmdb or not getattr(config, "tmdb_api_key", None):
+        return
+    try:
+        client = _tmdb(config)
+        if kind == "movie":
+            item = movie_item(client.movie_details(int(tmdb)))
+            if item:
+                upsert_movies(db_path, [item], source="radarr")
+        else:
+            raw = client.tv_details(int(tmdb))
+            item = tv_item(raw)
+            if item:
+                from contextlib import closing
+                from .db import connect
+
+                with closing(connect(db_path)) as conn:
+                    conn.execute(
+                        "UPDATE media_items SET title = ?, original_title = COALESCE(?, original_title), "
+                        "overview = COALESCE(?, overview) WHERE kind = 'series' AND tmdb = ?",
+                        (item.get("title"), item.get("original_title"), item.get("overview"), int(tmdb)),
+                    )
+                    conn.commit()
+    except Exception:
+        return
+
+
+def _cleanup_renamed_strm(
+    config: Config, old_paths: dict[str, Any], keys: list[str]
+) -> list[str]:
+    """Elimina accesos .strm huérfanos si cambió el título/carpeta de un ítem."""
+    from pathlib import Path as _Path
+
+    if not old_paths:
+        return []
+    new_paths = _snapshot_strm_paths(str(config.db_path), config.catalog_library, keys)
+    root = _Path(config.catalog_library).resolve()
+    removed: list[str] = []
+    for key, old_default in old_paths.items():
+        new_default = new_paths.get(key)
+        if new_default is not None and new_default == old_default:
+            continue
+        old_dir = old_default.parent
+        if not old_dir.is_dir() or root not in old_dir.resolve().parents:
+            continue
+        for candidate in list(old_dir.glob(f"{old_default.stem}*.strm")):
+            try:
+                candidate.unlink()
+                removed.append(str(candidate))
+            except OSError:
+                continue
+        nfo = old_dir / f"{old_default.stem}.nfo"
+        if nfo.is_file():
+            try:
+                nfo.unlink()
+            except OSError:
+                pass
+        try:
+            if not any(old_dir.iterdir()):
+                old_dir.rmdir()
+        except OSError:
+            pass
+    return removed
+
+
+_ADDED_EVENTS = frozenset({"MovieAdded", "SeriesAdd", "SeerrAdded"})
+_RECENT_ADDED_WINDOW = timedelta(minutes=30)
+
+
+def _mark_added_timestamp(
+    db_path: str, keys: list[str], *, event: str
+) -> str | None:
+    """Actualiza y devuelve `library_added_at` cuando un título entra por alta reciente."""
+    if not keys:
+        return None
+    from contextlib import closing
+    from .db import connect
+
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    placeholders = ",".join("?" for _ in keys)
+    with closing(connect(db_path)) as conn:
+        if event in _ADDED_EVENTS:
+            conn.execute(
+                f"UPDATE media_items SET library_added = 1, library_added_at = ? "
+                f"WHERE key IN ({placeholders})",
+                [now_iso, *keys],
+            )
+            conn.commit()
+            return now_iso
+        if event in ("Grab", "Download"):
+            row = conn.execute(
+                f"SELECT MAX(library_added_at) AS added_at FROM media_items "
+                f"WHERE key IN ({placeholders}) AND library_added = 1",
+                keys,
+            ).fetchone()
+            raw = str((row["added_at"] if row else "") or "").strip()
+            if not raw:
+                return None
+            try:
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+            except ValueError:
+                return None
+            if now_dt - parsed <= _RECENT_ADDED_WINDOW:
+                return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
+
+
+def _notify_jellyfin_paths(
+    config: Config,
+    paths: list[str],
+    *,
+    update_type: str = "Created",
+    added_at: str | None = None,
+) -> dict[str, Any]:
+    """Intenta refresco directo en el plugin Medusa; si no aplica, usa /Library/Media/Updated."""
+    clean = paths[:500]
+    if added_at:
+        try:
+            medusa_res = notify_medusa_refresh(config, clean, added_at=added_at)
+        except TypeError:
+            medusa_res = notify_medusa_refresh(config, clean)
+    else:
+        medusa_res = notify_medusa_refresh(config, clean)
+    direct_count = (
+        _int(medusa_res.get("created"), 0)
+        + _int(medusa_res.get("targeted"), 0)
+        + _int(medusa_res.get("deleted"), 0)
+    )
+    if medusa_res.get("ok") and (direct_count > 0 or update_type == "Deleted"):
+        return {**medusa_res, "mode": "medusa_direct", "update_type": update_type}
+    fallback = jellyfin_notify(config, clean, update_type=update_type)
+    return {**fallback, "medusa": medusa_res, "mode": "library_updated"}
+
+
+def job_arr_sync_item(ctx: JobContext) -> dict[str, Any]:
+    """Sincroniza al instante un alta, grab o importación desde Radarr/Sonarr/Seerr."""
+    from . import ondemand
+    from .strm import prune_key, prune_unplayable_keys
+    from .strm_inventory import invalidate
+
+    params = ctx.params
+    event = str(params.get("event") or "").strip()
+    kind = "series" if params.get("kind") == "series" else "movie"
+    arr_id = _int(params.get("arr_id"), 0) or None
+    tmdb = _int(params.get("tmdb"), 0) or None
+    download_id = str(params.get("download_id") or "").strip().lower() or None
+    release = params.get("release") if isinstance(params.get("release"), dict) else None
+    payload = params.get("payload") if isinstance(params.get("payload"), dict) else None
+    source_name = str(params.get("source") or ("sonarr" if kind == "series" else "radarr"))
+
+    radarr, sonarr = _arr_clients(ctx.config)
+    db = str(ctx.config.db_path)
+
+    if event in ("MovieDelete", "SeriesDelete"):
+        if not tmdb:
+            return {"ok": False, "event": event, "reason": "sin_tmdb"}
+        if kind == "movie":
+            removed_meta = remove_single_movie(db, tmdb)
+            sync_movie_file(db, None, tmdb=tmdb)
+            affected_keys = [removed_meta["key"]]
+        else:
+            removed_meta = remove_single_series(db, tmdb)
+            sync_series_files(db, sonarr, None, tmdb=tmdb)
+            affected_keys = removed_meta.get("keys") or []
+        removed_paths: list[str] = []
+        for affected_key in affected_keys:
+            removed_paths.extend(prune_key(db, ctx.config.catalog_library, affected_key))
+        jf = None
+        if removed_paths:
+            invalidate(ctx.config.catalog_library)
+            jf = _notify_jellyfin_paths(
+                ctx.config, removed_paths[:500], update_type="Deleted"
+            )
+        ondemand.invalidate_caches()
+        return {
+            "ok": True,
+            "event": event,
+            "keys": affected_keys,
+            "pruned": len(removed_paths),
+            "jellyfin": jf,
+        }
+
+    ctx.report("espejando título desde Radarr/Sonarr", progress=0.1)
+    old_strm_paths: dict[str, Any] = {}
+    if tmdb and kind == "movie":
+        old_strm_paths = _snapshot_strm_paths(
+            db, ctx.config.catalog_library, [f"movie:tmdb:{tmdb}"]
+        )
+    if kind == "movie":
+        mirror = mirror_single_movie(
+            db, radarr, movie_id=arr_id, tmdb=tmdb, payload=payload
+        )
+        if not mirror.get("ok"):
+            return {"ok": False, "event": event, "mirror": mirror}
+        if event in ("MovieAdded", "SeerrAdded"):
+            _localize_arr_title(db, ctx.config, "movie", mirror.get("tmdb"))
+        keys = [mirror["key"]]
+        lib = sync_movie_file(db, mirror.get("row"), tmdb=mirror.get("tmdb"))
+    else:
+        ep_tuples = [
+            (int(pair[0]), int(pair[1]))
+            for pair in (params.get("episodes") or [])
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2
+        ]
+        mirror = mirror_single_series(
+            db,
+            sonarr,
+            series_id=arr_id,
+            tmdb=tmdb,
+            payload=payload,
+            target_episodes=ep_tuples or None,
+        )
+        if not mirror.get("ok"):
+            return {"ok": False, "event": event, "mirror": mirror}
+        if event in ("SeriesAdd", "SeerrAdded"):
+            _localize_arr_title(db, ctx.config, "series", mirror.get("tmdb"))
+        keys = list(mirror.get("keys") or [])
+        lib = sync_series_files(db, sonarr, mirror.get("row"), tmdb=mirror.get("tmdb"))
+
+    added_at = _mark_added_timestamp(db, keys, event=event)
+
+    qbit_report: dict[str, Any] | None = None
+    if download_id and keys:
+        ctx.report("enlazando descarga de qBittorrent", progress=0.25)
+        try:
+            qbit_report = sync_single_hash(
+                db,
+                _qb_read(ctx.config),
+                download_id,
+                keys=keys,
+                archive_root=ctx.config.archive_roots(),
+                check_exists=True,
+            )
+        except Exception as exc:
+            qbit_report = {"ok": False, "error": str(exc)[:180]}
+
+    imported_releases = 0
+    if release and keys:
+        is_pack = kind == "series" and len(keys) > 1
+        for key in keys:
+            res = import_arr_release(
+                db,
+                key,
+                release,
+                info_hash=download_id,
+                source=source_name if source_name in ("radarr", "sonarr") else "arr",
+                is_pack=is_pack,
+            )
+            if res.get("outcome") in ("inserted", "updated"):
+                imported_releases += 1
+
+    search_keys = [key for key in keys if _needs_source_search(db, key)]
+    if kind == "series" and len(search_keys) > 20:
+        search_keys = search_keys[:20]
+
+    sources_report: dict[str, Any] | None = None
+    if search_keys:
+        ctx.report(
+            f"buscando fuentes ({len(search_keys)} {'episodios' if kind == 'series' else 'título'})",
+            progress=0.4,
+        )
+        try:
+            sources_report = _sync_keys(
+                ctx,
+                search_keys,
+                kind=kind,
+                delay=0.0,
+                min_seeders=1,
+                no_jackett=False,
+                progress_base=0.4,
+                progress_span=0.35,
+                recheck=True,
+            )
+        except Exception as exc:
+            sources_report = {"error": str(exc)[:200]}
+
+    written = 0
+    written_paths: list[str] = []
+    for index, key in enumerate(keys):
+        ctx.check()
+        ctx.report(
+            f"publicando .strm ({index + 1}/{len(keys)})",
+            progress=0.78 + 0.17 * (index / max(1, len(keys))),
+        )
+        rep = export_strm(
+            db,
+            ctx.config.catalog_library,
+            base_url=ctx.config.playback_base_url,
+            key=key,
+            limit=None,
+            min_seeders=1,
+            versions_filter="alive",
+            radarr=radarr,
+            sonarr=sonarr,
+        )
+        written += int(rep.get("written") or 0) + int(rep.get("versions_written") or 0)
+        written_paths.extend(rep.get("written_paths") or [])
+
+    renamed_removed = _cleanup_renamed_strm(ctx.config, old_strm_paths, keys)
+    pruned_paths: list[str] = []
+    if event in ("MovieFileDelete", "EpisodeFileDelete") and keys:
+        pruned_paths = prune_unplayable_keys(db, ctx.config.catalog_library, keys)
+    all_removed = renamed_removed + pruned_paths
+
+    jf: dict[str, Any] | None = None
+    if written_paths or all_removed:
+        invalidate(ctx.config.catalog_library)
+    ondemand.invalidate_caches()
+    if all_removed:
+        _notify_jellyfin_paths(ctx.config, all_removed, update_type="Deleted")
+    if written_paths:
+        jf = _notify_jellyfin_paths(
+            ctx.config, written_paths, update_type="Created", added_at=added_at
+        )
+    elif pruned_paths:
+        jf = _notify_jellyfin_paths(ctx.config, pruned_paths, update_type="Deleted")
+    elif added_at and event in _ADDED_EVENTS and keys:
+        existing_paths = [
+            str(path)
+            for path in _snapshot_strm_paths(db, ctx.config.catalog_library, keys).values()
+            if path.is_file()
+        ]
+        if existing_paths:
+            invalidate(ctx.config.catalog_library)
+            jf = _notify_jellyfin_paths(
+                ctx.config, existing_paths[:500], update_type="Created", added_at=added_at
+            )
+
+    ctx.report("sincronización puntual terminada", progress=0.99)
+    return {
+        "ok": True,
+        "event": event,
+        "kind": kind,
+        "keys": keys,
+        "library": lib,
+        "qbit": qbit_report,
+        "imported_releases": imported_releases,
+        "sources": sources_report,
+        "written": written,
+        "pruned": len(pruned_paths),
+        "jellyfin": jf,
+    }
+
+
 def job_arr_mirror(ctx: JobContext) -> dict[str, Any]:
     """Espeja Radarr/Sonarr, busca fuentes y crea los `.strm` posibles."""
     params = ctx.params
@@ -2017,6 +2439,8 @@ def job_arr_mirror(ctx: JobContext) -> dict[str, Any]:
     notified = (
         jellyfin_notify(ctx.config, to_notify[:500]) if to_notify else None
     )
+    if to_notify:
+        notify_medusa_refresh(ctx.config, to_notify[:500])
     ctx.report("espejo y entradas de Jellyfin terminadas", progress=0.99)
     return {
         "library": library,
@@ -2173,6 +2597,7 @@ def fallback_sweep(
     if paths:
         invalidate(config.catalog_library)
         jellyfin_notify(config, paths[:500])
+        notify_medusa_refresh(config, paths[:500])
     return report
 
 
@@ -2264,10 +2689,9 @@ def job_worker_cycle(ctx: JobContext) -> dict[str, Any]:
         keys = report.pop("arr_keys", [])
         done = report.pop("arr_done_keys", [])
         lost = report.pop("lost_keys", [])
-        if keys:
-            report["strm"] = _publish_arr_strm(config, keys)
-        if done:
-            report["prune_strm"] = _prune_arr_strm(config, done)
+        publish_keys = list(dict.fromkeys([*keys, *done]))
+        if publish_keys:
+            report["strm"] = _publish_arr_strm(config, publish_keys)
         if lost:
             report["prune_lost_strm"] = _prune_lost_strm(config, lost)
         try:
@@ -2391,6 +2815,7 @@ JOB_HANDLERS = {
     "prune-library": job_prune,
     "sync-library": job_library,
     "arr-mirror": job_arr_mirror,
+    "arr-sync-item": job_arr_sync_item,
     "metadata": job_metadata,
     "monitor": job_monitor,
     "fallback-sweep": job_fallback_sweep,

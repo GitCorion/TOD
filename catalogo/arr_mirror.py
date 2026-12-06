@@ -57,6 +57,7 @@ def _series_item(row: dict[str, Any]) -> dict[str, Any] | None:
         return None
     genres = row.get("genres")
     genres_str = ", ".join(str(g).strip() for g in genres if g) if isinstance(genres, list) else (str(genres) if genres else None)
+    runtime = int(row.get("runtime") or 0)
     raw_type = str(row.get("seriesType") or "standard").lower()
     series_type = raw_type if raw_type in ("standard", "daily", "anime") else "standard"
     return {
@@ -69,6 +70,7 @@ def _series_item(row: dict[str, Any]) -> dict[str, Any] | None:
         "backdrop_path": _image_url(row.get("images"), "fanart"),
         "vote_average": None,
         "popularity": None,
+        "runtime_seconds": runtime * 60 if runtime > 0 else None,
         "genres": genres_str or None,
         "imdb_id": row.get("imdbId") or None,
         "certification": row.get("certification") or None,
@@ -168,6 +170,184 @@ def _profile_map(conn, kind: str) -> dict[int, int]:
         return {}
 
 
+def _apply_movie_mirror_state(
+    conn,
+    updates: list[tuple[int | None, str, int, bool, bool]],
+    meta_items: dict[str, dict[str, Any]],
+    fallback_keys: list[str],
+    stamp: str,
+) -> None:
+    conn.executemany(
+        """
+        UPDATE media_items SET
+            library_added = 1,
+            library_added_at = COALESCE(library_added_at, ?),
+            library_source = 'radarr',
+            runtime_seconds = COALESCE(runtime_seconds, ?),
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE key = ?
+        """,
+        [(stamp, runtime, key) for runtime, key, *_rest in updates],
+    )
+    pmap = _profile_map(conn, "radarr")
+    conn.executemany(
+        """
+        UPDATE media_items SET
+            genres = COALESCE(?, genres),
+            imdb_id = COALESCE(?, imdb_id),
+            certification = COALESCE(?, certification),
+            network_studio = COALESCE(?, network_studio),
+            in_cinemas_date = COALESCE(?, in_cinemas_date),
+            digital_release_date = COALESCE(?, digital_release_date),
+            physical_release_date = COALESCE(?, physical_release_date),
+            minimum_availability = COALESCE(minimum_availability, ?),
+            quality_profile_id = COALESCE(quality_profile_id, ?)
+        WHERE key = ?
+        """,
+        [
+            (
+                it.get("genres"),
+                it.get("imdb_id"),
+                it.get("certification"),
+                it.get("network_studio"),
+                it.get("in_cinemas_date"),
+                it.get("digital_release_date"),
+                it.get("physical_release_date"),
+                it.get("minimum_availability") or "released",
+                pmap.get(int(it["arr_profile_id"])) if it.get("arr_profile_id") else None,
+                k,
+            )
+            for k, it in meta_items.items()
+        ],
+    )
+    fallback_set = set(fallback_keys)
+    non_fallback = [
+        (key,) for _runtime, key, *_rest in updates if key not in fallback_set
+    ]
+    if non_fallback:
+        conn.executemany(
+            """
+            UPDATE media_items SET monitored = 0
+            WHERE kind = 'movie' AND monitored = 1
+              AND monitor_source IN ('rss','tmdb','series','auto','qbit','arr_fallback')
+              AND key = ?
+            """,
+            non_fallback,
+        )
+    if fallback_keys:
+        conn.executemany(
+            """
+            UPDATE media_items SET
+                monitored = 1,
+                monitored_at = COALESCE(monitored_at, ?),
+                monitor_source = 'arr_fallback',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE kind = 'movie'
+              AND key = ?
+              AND (
+                  monitor_source IS NULL
+                  OR monitor_source NOT IN ('manual')
+              )
+            """,
+            [(stamp, key) for key in fallback_keys],
+        )
+
+
+def mirror_single_movie(
+    db_path,
+    radarr=None,
+    *,
+    movie_id: int | None = None,
+    tmdb: int | None = None,
+    payload: dict[str, Any] | None = None,
+    now: str | None = None,
+) -> dict[str, Any]:
+    """Espeja una única película de Radarr en `media_items`."""
+    stamp = now or _now()
+    row: dict[str, Any] | None = None
+    if radarr is not None:
+        if movie_id:
+            try:
+                by_id = getattr(radarr, "movie_by_id", None)
+                if callable(by_id):
+                    row = by_id(int(movie_id))
+            except Exception:
+                row = None
+        if row is None and tmdb:
+            try:
+                by_tmdb = getattr(radarr, "movie_by_tmdb", None)
+                if callable(by_tmdb):
+                    row = by_tmdb(int(tmdb))
+            except Exception:
+                row = None
+    if row is None and isinstance(payload, dict):
+        row = payload
+    if not isinstance(row, dict):
+        return {"ok": False, "reason": "sin_datos"}
+    item = _movie_item(row)
+    if item is None:
+        return {"ok": False, "reason": "tmdb_o_titulo_faltante"}
+
+    key = f"movie:tmdb:{item['tmdb']}"
+    arr_id = int(row.get("id") or movie_id or 0)
+    has_file = bool(row.get("hasFile"))
+    monitored = bool(row.get("monitored", True))
+    fallback_enabled = load_search_settings(db_path)["arr_fallback"]
+    queue_movies, queue_ok = (
+        _queue_ids(radarr, "radarr") if radarr is not None else (set(), False)
+    )
+    in_queue = bool(queue_ok and arr_id and arr_id in queue_movies)
+    fallback_keys = (
+        [key]
+        if fallback_enabled and queue_ok and monitored and not has_file and not in_queue
+        else []
+    )
+    result = upsert_movies(db_path, [item], source="radarr")
+    updates = [(item.get("runtime_seconds"), key, arr_id, has_file, monitored)]
+    with closing(connect(db_path)) as conn:
+        _apply_movie_mirror_state(
+            conn, updates, {key: item}, fallback_keys, stamp
+        )
+        conn.commit()
+    return {
+        "ok": True,
+        "key": key,
+        "tmdb": int(item["tmdb"]),
+        "arr_id": arr_id or None,
+        "has_file": has_file,
+        "in_queue": in_queue,
+        "monitored": monitored,
+        "inserted": result.get("inserted", 0),
+        "updated": result.get("updated", 0),
+        "row": row,
+    }
+
+
+def remove_single_movie(
+    db_path, tmdb: int, *, now: str | None = None
+) -> dict[str, Any]:
+    """Desmarca una película eliminada de Radarr y la devuelve a seguimiento."""
+    stamp = now or _now()
+    key = f"movie:tmdb:{int(tmdb)}"
+    with closing(connect(db_path)) as conn:
+        cur = conn.execute(
+            """
+            UPDATE media_items SET
+                library_added = 0,
+                library_added_at = NULL,
+                library_source = NULL,
+                monitored = 1,
+                monitored_at = COALESCE(monitored_at, ?),
+                monitor_source = 'auto',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE kind = 'movie' AND tmdb = ? AND library_added = 1
+            """,
+            (stamp, int(tmdb)),
+        )
+        conn.commit()
+    return {"ok": True, "key": key, "tmdb": int(tmdb), "updated": int(cur.rowcount)}
+
+
 def mirror_radarr(db_path, radarr, *, now: str | None = None) -> dict[str, Any]:
     stamp = now or _now()
     report: dict[str, Any] = {
@@ -231,89 +411,12 @@ def mirror_radarr(db_path, radarr, *, now: str | None = None) -> dict[str, Any]:
             "(key TEXT PRIMARY KEY)"
         )
         conn.execute("DELETE FROM _arr_seen_movies")
-        conn.execute(
-            "CREATE TEMP TABLE IF NOT EXISTS _arr_fallback_movies "
-            "(key TEXT PRIMARY KEY)"
-        )
-        conn.execute("DELETE FROM _arr_fallback_movies")
         conn.executemany(
             "INSERT OR IGNORE INTO _arr_seen_movies(key) VALUES(?)",
             [(key,) for _runtime, key, *_rest in updates],
         )
-        conn.executemany(
-            "INSERT OR IGNORE INTO _arr_fallback_movies(key) VALUES(?)",
-            [(key,) for key in fallback_keys],
-        )
-        conn.executemany(
-            """
-            UPDATE media_items SET
-                library_added = 1,
-                library_added_at = COALESCE(library_added_at, ?),
-                library_source = 'radarr',
-                runtime_seconds = COALESCE(runtime_seconds, ?),
-                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-            WHERE key = ?
-            """,
-            [(stamp, runtime, key) for runtime, key, *_rest in updates],
-        )
-        pmap = _profile_map(conn, "radarr")
-        conn.executemany(
-            """
-            UPDATE media_items SET
-                genres = COALESCE(?, genres),
-                imdb_id = COALESCE(?, imdb_id),
-                certification = COALESCE(?, certification),
-                network_studio = COALESCE(?, network_studio),
-                in_cinemas_date = COALESCE(?, in_cinemas_date),
-                digital_release_date = COALESCE(?, digital_release_date),
-                physical_release_date = COALESCE(?, physical_release_date),
-                minimum_availability = COALESCE(minimum_availability, ?),
-                quality_profile_id = COALESCE(quality_profile_id, ?)
-            WHERE key = ?
-            """,
-            [
-                (
-                    it.get("genres"),
-                    it.get("imdb_id"),
-                    it.get("certification"),
-                    it.get("network_studio"),
-                    it.get("in_cinemas_date"),
-                    it.get("digital_release_date"),
-                    it.get("physical_release_date"),
-                    it.get("minimum_availability") or "released",
-                    pmap.get(int(it["arr_profile_id"])) if it.get("arr_profile_id") else None,
-                    k,
-                )
-                for k, it in meta_items.items()
-            ],
-        )
-        # Si estaba en Radarr ya no hace falta perseguirlo desde TOD,
-        # salvo que no tenga fichero ni descarga en cola: ahí TOD busca
-        # como respaldo.
-        conn.execute(
-            """
-            UPDATE media_items SET monitored = 0
-            WHERE kind = 'movie' AND monitored = 1
-              AND monitor_source IN ('rss','tmdb','series','auto','qbit','arr_fallback')
-              AND key IN (SELECT key FROM _arr_seen_movies)
-              AND key NOT IN (SELECT key FROM _arr_fallback_movies)
-            """
-        )
-        conn.execute(
-            """
-            UPDATE media_items SET
-                monitored = 1,
-                monitored_at = COALESCE(monitored_at, ?),
-                monitor_source = 'arr_fallback',
-                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-            WHERE kind = 'movie'
-              AND key IN (SELECT key FROM _arr_fallback_movies)
-              AND (
-                  monitor_source IS NULL
-                  OR monitor_source NOT IN ('manual')
-              )
-            """,
-            (stamp,),
+        _apply_movie_mirror_state(
+            conn, updates, meta_items, fallback_keys, stamp
         )
         # Lo que ha salido de Radarr vuelve a seguimiento por defecto.
         conn.execute(
@@ -333,6 +436,235 @@ def mirror_radarr(db_path, radarr, *, now: str | None = None) -> dict[str, Any]:
         )
         conn.commit()
     return report
+
+
+def _apply_series_mirror_state(
+    conn,
+    all_states: list[tuple[int | None, str]],
+    series_meta: dict[int, dict[str, Any]],
+    fallback_keys: list[str],
+    stamp: str,
+) -> None:
+    if all_states:
+        conn.executemany(
+            """
+            UPDATE media_items SET
+                tvdb_id = COALESCE(?, tvdb_id),
+                library_added = 1,
+                library_added_at = COALESCE(library_added_at, ?),
+                library_source = 'sonarr',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE key = ?
+            """,
+            [(tvdb, stamp, key) for tvdb, key in all_states],
+        )
+    if series_meta:
+        smap = _profile_map(conn, "sonarr")
+        conn.executemany(
+            """
+            UPDATE media_items SET
+                genres = COALESCE(?, genres),
+                imdb_id = COALESCE(?, imdb_id),
+                certification = COALESCE(?, certification),
+                network_studio = COALESCE(?, network_studio),
+                series_status = COALESCE(?, series_status),
+                series_type = ?,
+                is_anime = ?,
+                quality_profile_id = COALESCE(quality_profile_id, ?)
+            WHERE kind = 'series' AND tmdb = ?
+            """,
+            [
+                (
+                    it.get("genres"),
+                    it.get("imdb_id"),
+                    it.get("certification"),
+                    it.get("network_studio"),
+                    it.get("series_status"),
+                    it.get("series_type") or "standard",
+                    int(it.get("is_anime") or 0),
+                    smap.get(int(it["arr_profile_id"])) if it.get("arr_profile_id") else None,
+                    stmdb,
+                )
+                for stmdb, it in series_meta.items()
+            ],
+        )
+    fallback_set = set(fallback_keys)
+    non_fallback = [
+        (key,) for _tvdb, key in all_states if key not in fallback_set
+    ]
+    if non_fallback:
+        conn.executemany(
+            """
+            UPDATE media_items SET monitored = 0
+            WHERE kind = 'series' AND monitored = 1
+              AND monitor_source IN ('rss','tmdb','series','auto','qbit','arr_fallback')
+              AND key = ?
+            """,
+            non_fallback,
+        )
+    if fallback_keys:
+        conn.executemany(
+            """
+            UPDATE media_items SET
+                monitored = 1,
+                monitored_at = COALESCE(monitored_at, ?),
+                monitor_source = 'arr_fallback',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE kind = 'series'
+              AND key = ?
+              AND (
+                  monitor_source IS NULL
+                  OR monitor_source NOT IN ('manual')
+              )
+            """,
+            [(stamp, key) for key in fallback_keys],
+        )
+
+
+def mirror_single_series(
+    db_path,
+    sonarr,
+    *,
+    series_id: int | None = None,
+    tmdb: int | None = None,
+    payload: dict[str, Any] | None = None,
+    target_episodes: list[tuple[int, int]] | None = None,
+    now: str | None = None,
+) -> dict[str, Any]:
+    """Espeja una única serie de Sonarr y sus episodios en `media_items`."""
+    stamp = now or _now()
+    series: dict[str, Any] | None = None
+    if sonarr is not None:
+        if series_id:
+            try:
+                by_id = getattr(sonarr, "series_by_id", None)
+                if callable(by_id):
+                    series = by_id(int(series_id))
+            except Exception:
+                series = None
+        if series is None and tmdb:
+            try:
+                by_tmdb = getattr(sonarr, "series_by_tmdb", None)
+                if callable(by_tmdb):
+                    series = by_tmdb(int(tmdb))
+            except Exception:
+                series = None
+    if series is None and isinstance(payload, dict):
+        series = payload
+    if not isinstance(series, dict):
+        return {"ok": False, "reason": "sin_datos"}
+    item = _series_item(series)
+    if item is None:
+        return {"ok": False, "reason": "tmdb_o_titulo_faltante"}
+
+    arr_series_id = int(series.get("id") or series_id or 0)
+    episodes: list[dict[str, Any]] = []
+    if sonarr is not None and arr_series_id:
+        try:
+            episodes = sonarr.episodes(arr_series_id)
+        except Exception:
+            episodes = []
+    fallback_enabled = load_search_settings(db_path)["arr_fallback"]
+    queue_episodes, queue_ok = (
+        _queue_ids(sonarr, "sonarr") if sonarr is not None else (set(), False)
+    )
+    series_monitored = bool(series.get("monitored", True))
+    tvdb_val = int(series.get("tvdbId") or 0) or None
+
+    ep_payload: list[dict[str, Any]] = []
+    all_states: list[tuple[int | None, str]] = []
+    fallback_keys: list[str] = []
+    target_set = set(target_episodes or [])
+    keys: list[str] = []
+
+    for episode in episodes:
+        try:
+            season = int(episode.get("seasonNumber") or 0)
+            number = int(episode.get("episodeNumber") or 0)
+        except (TypeError, ValueError):
+            continue
+        if season < 1 or number < 1:
+            continue
+        episode_key = f"series:tmdb:{item['tmdb']}:{season}:{number}"
+        episode_id = int(episode.get("id") or 0)
+        has_file = bool(episode.get("hasFile") or episode.get("episodeFileId"))
+        episode_monitored = bool(episode.get("monitored", True))
+        if (
+            fallback_enabled
+            and queue_ok
+            and series_monitored
+            and episode_monitored
+            and not has_file
+            and episode_id not in queue_episodes
+        ):
+            fallback_keys.append(episode_key)
+        ep_rt = int(episode.get("runtime") or 0)
+        ep_payload.append(
+            {
+                "season": season,
+                "episode": number,
+                "name": episode.get("title"),
+                "air_date": _date(episode.get("airDate")),
+                "overview": episode.get("overview"),
+                "runtime_seconds": (ep_rt * 60 if ep_rt > 0 else item.get("runtime_seconds")),
+            }
+        )
+        all_states.append((tvdb_val, episode_key))
+        if not target_set or (season, number) in target_set:
+            keys.append(episode_key)
+
+    result: dict[str, Any] = {"inserted": 0, "updated": 0, "skipped": 0}
+    if ep_payload:
+        result = upsert_episodes(db_path, item, ep_payload, source="sonarr")
+    with closing(connect(db_path)) as conn:
+        _apply_series_mirror_state(
+            conn, all_states, {int(item["tmdb"]): item}, fallback_keys, stamp
+        )
+        conn.commit()
+    return {
+        "ok": True,
+        "tmdb": int(item["tmdb"]),
+        "arr_id": arr_series_id or None,
+        "episodes": len(ep_payload),
+        "keys": keys,
+        "inserted": int(result.get("inserted") or 0),
+        "updated": int(result.get("updated") or 0),
+        "row": series,
+    }
+
+
+def remove_single_series(
+    db_path, tmdb: int, *, now: str | None = None
+) -> dict[str, Any]:
+    """Desmarca una serie eliminada de Sonarr y la devuelve a seguimiento."""
+    stamp = now or _now()
+    with closing(connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT key FROM media_items "
+            "WHERE kind = 'series' AND tmdb = ? AND library_added = 1",
+            (int(tmdb),),
+        ).fetchall()
+        cur = conn.execute(
+            """
+            UPDATE media_items SET
+                library_added = 0,
+                library_added_at = NULL,
+                library_source = NULL,
+                monitored = 1,
+                monitored_at = COALESCE(monitored_at, ?),
+                monitor_source = 'auto',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE kind = 'series' AND tmdb = ? AND library_added = 1
+            """,
+            (stamp, int(tmdb)),
+        )
+        conn.commit()
+    return {
+        "ok": True,
+        "tmdb": int(tmdb),
+        "keys": [str(r["key"]) for r in rows],
+        "updated": int(cur.rowcount),
+    }
 
 
 def mirror_sonarr(db_path, sonarr, *, now: str | None = None) -> dict[str, Any]:
@@ -407,6 +739,7 @@ def mirror_sonarr(db_path, sonarr, *, now: str | None = None) -> dict[str, Any]:
                 fallback_pairs.append(
                     (_date(episode.get("airDate")) or "", episode_key)
                 )
+            ep_rt = int(episode.get("runtime") or 0)
             payload.append(
                 {
                     "season": season,
@@ -414,6 +747,7 @@ def mirror_sonarr(db_path, sonarr, *, now: str | None = None) -> dict[str, Any]:
                     "name": episode.get("title"),
                     "air_date": _date(episode.get("airDate")),
                     "overview": episode.get("overview"),
+                    "runtime_seconds": (ep_rt * 60 if ep_rt > 0 else item.get("runtime_seconds")),
                 }
             )
             all_states.append(
@@ -460,37 +794,16 @@ def mirror_sonarr(db_path, sonarr, *, now: str | None = None) -> dict[str, Any]:
             "CREATE TEMP TABLE IF NOT EXISTS _arr_complete_series "
             "(tmdb INTEGER PRIMARY KEY)"
         )
-        conn.execute(
-            "CREATE TEMP TABLE IF NOT EXISTS _arr_fallback_episodes "
-            "(key TEXT PRIMARY KEY)"
-        )
         for table in (
             "_arr_seen_episodes",
             "_arr_seen_series",
             "_arr_complete_series",
-            "_arr_fallback_episodes",
         ):
             conn.execute(f"DELETE FROM {table}")
-        conn.executemany(
-            "INSERT OR IGNORE INTO _arr_fallback_episodes(key) VALUES(?)",
-            [(key,) for key in fallback_keys],
-        )
         if all_states:
             conn.executemany(
                 "INSERT OR IGNORE INTO _arr_seen_episodes(key) VALUES(?)",
                 [(key,) for _tvdb, key in all_states],
-            )
-            conn.executemany(
-                """
-                UPDATE media_items SET
-                    tvdb_id = COALESCE(?, tvdb_id),
-                    library_added = 1,
-                    library_added_at = COALESCE(library_added_at, ?),
-                    library_source = 'sonarr',
-                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                WHERE key = ?
-                """,
-                [(tvdb, stamp, key) for tvdb, key in all_states],
             )
         if seen_series:
             conn.executemany(
@@ -502,62 +815,8 @@ def mirror_sonarr(db_path, sonarr, *, now: str | None = None) -> dict[str, Any]:
                 "INSERT OR IGNORE INTO _arr_complete_series(tmdb) VALUES(?)",
                 [(tmdb,) for tmdb in complete_series],
             )
-        if series_meta:
-            smap = _profile_map(conn, "sonarr")
-            conn.executemany(
-                """
-                UPDATE media_items SET
-                    genres = COALESCE(?, genres),
-                    imdb_id = COALESCE(?, imdb_id),
-                    certification = COALESCE(?, certification),
-                    network_studio = COALESCE(?, network_studio),
-                    series_status = COALESCE(?, series_status),
-                    series_type = ?,
-                    is_anime = ?,
-                    quality_profile_id = COALESCE(quality_profile_id, ?)
-                WHERE kind = 'series' AND tmdb = ?
-                """,
-                [
-                    (
-                        it.get("genres"),
-                        it.get("imdb_id"),
-                        it.get("certification"),
-                        it.get("network_studio"),
-                        it.get("series_status"),
-                        it.get("series_type") or "standard",
-                        int(it.get("is_anime") or 0),
-                        smap.get(int(it["arr_profile_id"])) if it.get("arr_profile_id") else None,
-                        stmdb,
-                    )
-                    for stmdb, it in series_meta.items()
-                ],
-            )
-        # Si está en Sonarr ya no hace falta perseguirlo desde TOD,
-        # salvo episodios sin fichero y sin descarga en cola.
-        conn.execute(
-            """
-            UPDATE media_items SET monitored = 0
-            WHERE kind = 'series' AND monitored = 1
-              AND monitor_source IN ('rss','tmdb','series','auto','qbit','arr_fallback')
-              AND key IN (SELECT key FROM _arr_seen_episodes)
-              AND key NOT IN (SELECT key FROM _arr_fallback_episodes)
-            """
-        )
-        conn.execute(
-            """
-            UPDATE media_items SET
-                monitored = 1,
-                monitored_at = COALESCE(monitored_at, ?),
-                monitor_source = 'arr_fallback',
-                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-            WHERE kind = 'series'
-              AND key IN (SELECT key FROM _arr_fallback_episodes)
-              AND (
-                  monitor_source IS NULL
-                  OR monitor_source NOT IN ('manual')
-              )
-            """,
-            (stamp,),
+        _apply_series_mirror_state(
+            conn, all_states, series_meta, fallback_keys, stamp
         )
         # Episodios/series que han salido de Sonarr vuelven a seguimiento.
         conn.execute(

@@ -1118,3 +1118,128 @@ def sync(
             conn.rollback()
             raise
     return report
+
+
+def sync_single_hash(
+    db_path: str | os.PathLike[str],
+    client: QbittorrentClient,
+    info_hash: str,
+    *,
+    keys: list[str],
+    archive_root: str | tuple[str, ...] | list[str] | Path | None = None,
+    check_exists: bool = True,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Sincroniza un único torrent de qBittorrent por `info_hash` y lo enlaza a `keys`."""
+    wanted = (info_hash or "").strip().lower()
+    if not wanted:
+        return {"ok": False, "reason": "sin_hash"}
+    torrent = None
+    direct_fn = getattr(client, "torrent", None)
+    if callable(direct_fn):
+        torrent = direct_fn(wanted)
+    if torrent is None:
+        for item in client.torrents():
+            if (item.get("hash") or "").lower() == wanted:
+                torrent = item
+                break
+    if torrent is None:
+        return {"ok": False, "reason": "no_encontrado_en_qbit", "info_hash": wanted}
+
+    try:
+        files = client.files(wanted)
+    except Exception as exc:
+        return {"ok": False, "reason": str(exc)[:180], "info_hash": wanted}
+
+    current = now or datetime.now(timezone.utc)
+    report = SyncReport()
+    with closing(connect(db_path)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            torrent_id = _upsert_torrent(conn, torrent, current)
+            category = torrent.get("category") or ""
+            progress = float(torrent.get("progress") or 0)
+            complete = progress >= 1
+            moving = complete and (torrent.get("state") or "").lower() == "moving"
+            cloud = (
+                None
+                if moving
+                else (
+                    _iso_from_epoch(torrent.get("completion_on"))
+                    or current.isoformat()
+                    if complete
+                    and _storage_for(torrent.get("save_path"), archive_root)
+                    == "1FICHIER"
+                    else None
+                )
+            )
+            base_path = _base_path(torrent, progress)
+            save_path = torrent.get("save_path")
+
+            asset_rows = []
+            for key in dict.fromkeys(str(k) for k in keys if k):
+                row = conn.execute(
+                    "SELECT id, key, kind, season, episode FROM media_items "
+                    "WHERE key = ? OR media_id = ? LIMIT 1",
+                    (key, key),
+                ).fetchone()
+                if row is not None:
+                    asset_rows.append(row)
+
+            movie_assets = [r for r in asset_rows if r["kind"] == "movie"]
+            series_assets = {
+                (int(r["season"] or 0), int(r["episode"] or 0)): int(r["id"])
+                for r in asset_rows
+                if r["kind"] == "series"
+            }
+            video = _main_video(files)
+            touched_assets: set[int] = set()
+            linked = 0
+            for item in files:
+                asset_id = None
+                if movie_assets and video and item is video:
+                    asset_id = int(movie_assets[0]["id"])
+                elif series_assets:
+                    parsed = _episode_from_name(item.get("name") or "")
+                    if parsed in series_assets:
+                        asset_id = series_assets[parsed]
+                    elif len(series_assets) == 1 and video and item is video:
+                        asset_id = next(iter(series_assets.values()))
+                _upsert_file(
+                    conn,
+                    torrent_id=torrent_id,
+                    asset_id=asset_id,
+                    item=item,
+                    base_path=base_path,
+                    save_path=save_path,
+                    complete=complete,
+                    cloud_uploaded_at=cloud,
+                    report=report,
+                    check_exists=check_exists,
+                    moving=moving,
+                    content_path=torrent.get("content_path"),
+                    category=category,
+                    archive_root=archive_root,
+                )
+                if asset_id is not None:
+                    touched_assets.add(asset_id)
+                    linked += 1
+            for asset_id in touched_assets:
+                status, active = _choose_active(conn, asset_id, archive_root)
+                conn.execute(
+                    "UPDATE media_items SET status = ?, active_file_id = ?, "
+                    "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') "
+                    "WHERE id = ?",
+                    (status, active, asset_id),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return {
+        "ok": True,
+        "info_hash": wanted,
+        "category": torrent.get("category") or "",
+        "files": len(files),
+        "linked": linked,
+    }

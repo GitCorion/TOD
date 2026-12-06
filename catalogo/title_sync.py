@@ -192,6 +192,13 @@ def upsert_episodes(
                 skipped += 1
                 continue
             key = f"series:tmdb:{tmdb}:{season}:{episode}"
+            rt_raw = item.get("runtime_seconds")
+            if rt_raw is None:
+                rt_raw = series.get("runtime_seconds")
+            try:
+                rt_sec = int(rt_raw) if rt_raw and int(rt_raw) > 0 else None
+            except (TypeError, ValueError):
+                rt_sec = None
             existing = conn.execute(
                 "SELECT id FROM media_items WHERE key = ?", (key,)
             ).fetchone()
@@ -213,6 +220,7 @@ def upsert_episodes(
                         backdrop_path = COALESCE(?, backdrop_path),
                         overview = COALESCE(?, overview),
                         vote_average = COALESCE(?, vote_average),
+                        runtime_seconds = COALESCE(?, runtime_seconds),
                         external_source = COALESCE(external_source, ?),
                         origin = COALESCE(origin, ?),
                         origin_at = COALESCE(origin_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -235,6 +243,7 @@ def upsert_episodes(
                         series.get("backdrop_path"),
                         series.get("overview"),
                         series.get("vote_average"),
+                        rt_sec,
                         source,
                         origin,
                         int(existing["id"]),
@@ -250,8 +259,9 @@ def upsert_episodes(
                         original_title, original_language, original_country,
                         popularity,
                         poster_path, backdrop_path, overview, vote_average,
+                        runtime_seconds,
                         external_source, origin, origin_at
-                    ) VALUES(?, 'series', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ) VALUES(?, 'series', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                              strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
                     """,
                     (
@@ -272,6 +282,7 @@ def upsert_episodes(
                         series.get("backdrop_path"),
                         series.get("overview"),
                         series.get("vote_average"),
+                        rt_sec,
                         source,
                         origin,
                     ),
