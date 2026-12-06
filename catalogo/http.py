@@ -156,6 +156,37 @@ class CatalogHandler(BaseHTTPRequestHandler):
         """Aplica el rescate local al estado (ver ``local_ready_status``)."""
         return local_ready_status(self.resolver, key, status)
 
+    def _is_compatible_release(
+        self,
+        release_id: int | None,
+        fallback_name: str,
+        capabilities: DeviceCapabilities,
+        max_width: int | None,
+        supports_4k: bool | None,
+        supports_dv: bool | None,
+    ) -> bool:
+        release: Any = None
+        if release_id is not None:
+            try:
+                with closing(connect(self.db_path)) as conn:
+                    release = conn.execute(
+                        "SELECT * FROM releases WHERE id = ?",
+                        (int(release_id),),
+                    ).fetchone()
+            except Exception:
+                release = None
+        if release is None:
+            release = {"quality": "", "title": fallback_name}
+        try:
+            return is_release_compatible(
+                release,
+                max_width=max_width,
+                supports_4k=supports_4k,
+                supports_dv=supports_dv,
+            ) and match_release(release, capabilities).compatible
+        except Exception:
+            return True
+
     def _compatible_local_default(
         self,
         key: str,
@@ -177,28 +208,43 @@ class CatalogHandler(BaseHTTPRequestHandler):
             return None
         if resolution.source not in ("library", "local_seed") or not resolution.path:
             return None
-        release: Any = None
-        if resolution.release_id is not None:
-            try:
-                with closing(connect(self.db_path)) as conn:
-                    release = conn.execute(
-                        "SELECT * FROM releases WHERE id = ?",
-                        (int(resolution.release_id),),
-                    ).fetchone()
-            except Exception:
-                release = None
-        if release is None:
-            release = {"quality": "", "title": Path(resolution.path).name}
-        try:
-            compatible = is_release_compatible(
-                release,
-                max_width=max_width,
-                supports_4k=supports_4k,
-                supports_dv=supports_dv,
-            ) and match_release(release, capabilities).compatible
-        except Exception:
-            compatible = True
+        compatible = self._is_compatible_release(
+            resolution.release_id,
+            Path(resolution.path).name,
+            capabilities,
+            max_width,
+            supports_4k,
+            supports_dv,
+        )
         return resolution if compatible else None
+
+    def _compatible_active_torrent_default(
+        self,
+        key: str,
+        capabilities: DeviceCapabilities,
+        max_width: int | None,
+        supports_4k: bool | None,
+        supports_dv: bool | None,
+    ) -> int | None:
+        """Respeta el torrent ya activo en descarga cuando es compatible con el cliente."""
+        try:
+            resolution = self.resolver.resolve(key)
+        except Exception:
+            return None
+        if (
+            resolution.source != "torrent"
+            or resolution.reason != "active_file_torrent"
+            or resolution.release_id is None
+        ):
+            return None
+        rid = int(resolution.release_id)
+        if self.play_service is not None and self.play_service.is_failed(rid):
+            return None
+        if not self._is_compatible_release(
+            rid, "", capabilities, max_width, supports_4k, supports_dv
+        ):
+            return None
+        return rid
 
     def _default_release_id(
         self,
@@ -208,11 +254,16 @@ class CatalogHandler(BaseHTTPRequestHandler):
         supports_4k: bool | None,
         supports_dv: bool | None,
     ) -> int | None:
-        """Versión por defecto del .strm multiversión: la más pequeña válida."""
+        """Versión por defecto del .strm multiversión: local/activo primero o menor válida."""
         if self._compatible_local_default(
             key, capabilities, max_width, supports_4k, supports_dv
         ) is not None:
             return None
+        active_id = self._compatible_active_torrent_default(
+            key, capabilities, max_width, supports_4k, supports_dv
+        )
+        if active_id is not None:
+            return active_id
         try:
             _, best_id, _ = asset_versions(
                 self.db_path,

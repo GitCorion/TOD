@@ -1551,3 +1551,65 @@ def test_play_main_strm_uses_device_capabilities_without_pinning(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_play_main_strm_keeps_active_downloading_torrent_over_smaller_cold(tmp_path):
+    """Si ya hay un torrent activo descargando compatible, no abre otro menor frío."""
+    db, _content = build_db(tmp_path)
+    conn = sqlite3.connect(db)
+    asset_id = conn.execute(
+        "SELECT id FROM media_items WHERE key='movie:tmdb:2'"
+    ).fetchone()[0]
+    active_rel = conn.execute(
+        "SELECT id FROM releases WHERE asset_id=?", (asset_id,)
+    ).fetchone()[0]
+    conn.execute(
+        "UPDATE releases SET size_bytes = 8000000000, quality = '1080p', "
+        "seeders = 20 WHERE id = ?",
+        (active_rel,),
+    )
+    smaller_rel = conn.execute(
+        "INSERT INTO releases(asset_id,tracker,title,quality,size_bytes,health,seeders) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (asset_id, "DivxTotal", "Movie.DVDRip.avi", "unknown", 700_000_000, "alive", 1),
+    ).lastrowid
+    tor_id = conn.execute(
+        "INSERT INTO torrents(info_hash,release_id,tracker,state,qbit_state,save_path,category) "
+        "VALUES(?,?,?,?,?,?,?)",
+        ("activehash123", active_rel, "HD-Olimpo", "downloading", "forcedDL", "/mnt/descargas/ondemand", "ondemand"),
+    ).lastrowid
+    file_id = conn.execute(
+        "INSERT INTO torrent_files(asset_id,release_id,torrent_id,file_index,rel_path,"
+        "local_path,size_bytes,state) VALUES(?,?,?,?,?,?,?,?)",
+        (asset_id, active_rel, tor_id, 0, "Movie.1080p.mkv",
+         "/mnt/descargas/ondemand/Movie.1080p.mkv", 8_000_000_000, "downloading"),
+    ).lastrowid
+    conn.execute(
+        "UPDATE media_items SET status='DOWNLOADING_LOCAL', active_file_id=? WHERE id=?",
+        (file_id, asset_id),
+    )
+    conn.commit()
+    conn.close()
+
+    service = FakePlayService()
+    server = make_server("127.0.0.1", 0, db, play_service=service)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        conn_http = http.client.HTTPConnection(host, port, timeout=5)
+        conn_http.request(
+            "GET",
+            "/play?key=movie%3Atmdb%3A2&download=0",
+            headers={"Range": "bytes=0-99"},
+        )
+        response = conn_http.getresponse()
+        body = response.read()
+        conn_http.close()
+        assert response.status == 206, body
+        assert service.ensured[0][1] == active_rel
+        assert service.ensured[0][1] != smaller_rel
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

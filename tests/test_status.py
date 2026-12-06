@@ -704,3 +704,74 @@ def test_explicit_dead_release_is_unavailable_with_alternatives(tmp_path):
     assert status["reason"] == "release_dead"
     assert status["stream_ready"] is False
     assert status["recommended_release_id"] == 2
+
+
+def test_explicit_downloading_release_ignores_newer_evicted_file_index(tmp_path):
+    """Un torrent evicted más reciente no debe pisar el file_index de otro release activo."""
+    db = tmp_path / "catalogo.db"
+    init_db(db, MIGRATIONS)
+    size = 16 * 1024 * 1024
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO media_items(key,media_id,kind,tmdb,title,year,status) "
+        "VALUES('movie:tmdb:11395','movie:tmdb:11395','movie',11395,'Santa',1994,'DOWNLOADING_LOCAL')"
+    )
+    aid = conn.execute("SELECT id FROM media_items WHERE key='movie:tmdb:11395'").fetchone()[0]
+    conn.executemany(
+        "INSERT INTO releases(asset_id,tracker,title,quality,codec,audio,size_bytes,"
+        "health,seeders,source,privacy,info_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (aid, "HDO", "Santa 1080p.mkv", "1080p", "h264", "castellano", size,
+             "alive", 22, "prowlarr", "private", "hash_active"),
+            (aid, "Divx", "Santa.avi", "SD", "xvid", "castellano", 700_000_000,
+             "alive", 1, "prowlarr", "public", "hash_evicted"),
+        ],
+    )
+    r_active, r_evicted = [
+        row[0] for row in conn.execute("SELECT id FROM releases ORDER BY id").fetchall()
+    ]
+    conn.execute(
+        "INSERT INTO torrents(info_hash,release_id,tracker,state,category,progress,qbit_state) "
+        "VALUES(?,?,?,?,?,?,?)",
+        ("hash_active", r_active, "HDO", "downloading", "ondemand", 0.5, "forcedDL"),
+    )
+    t_active = conn.execute("SELECT id FROM torrents WHERE info_hash='hash_active'").fetchone()[0]
+    conn.execute(
+        "INSERT INTO torrents(info_hash,release_id,tracker,state,category,progress,qbit_state) "
+        "VALUES(?,?,?,?,?,?,?)",
+        ("hash_evicted", r_evicted, "Divx", "removed", "ondemand", 0.0, "stalledDL"),
+    )
+    t_evicted = conn.execute("SELECT id FROM torrents WHERE info_hash='hash_evicted'").fetchone()[0]
+    conn.execute(
+        "INSERT INTO torrent_files(asset_id,release_id,torrent_id,file_index,rel_path,"
+        "size_bytes,state,storage_location) VALUES(?,?,?,?,?,?,?,?)",
+        (aid, r_active, t_active, 0, "Santa 1080p.mkv", size, "downloading", "LOCAL_DISK"),
+    )
+    conn.execute(
+        "INSERT INTO torrent_files(asset_id,release_id,torrent_id,file_index,rel_path,"
+        "size_bytes,state,storage_location) VALUES(?,?,?,?,?,?,?,?)",
+        (aid, r_evicted, t_evicted, 7, "Peli/Santa.avi", 700_000_000, "evicted", "LOCAL_DISK"),
+    )
+    conn.commit()
+    conn.close()
+
+    class BufferingQbit(FakeStatusQbit):
+        def files(self, info_hash):
+            assert info_hash == "hash_active"
+            return [{"index": 0, "size": size, "progress": 0.5}]
+
+        def properties(self, info_hash):
+            return {"piece_size": 1024 * 1024}
+
+        def piece_states(self, info_hash):
+            return [2] * 16
+
+    qbit = BufferingQbit([{
+        "hash": "hash_active", "state": "downloading", "progress": 0.5,
+        "size": size, "downloaded": size // 2, "dlspeed": 5_000_000,
+        "num_seeds": 10, "num_leechs": 1, "num_complete": 20, "num_incomplete": 2,
+    }])
+    status = asset_status(str(db), "movie:tmdb:11395", release_id=r_active, qbit=qbit)
+    assert status["file_index"] == 0
+    assert status["buffer_bytes"] == size
+    assert status["stream_ready"] is True

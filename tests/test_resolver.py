@@ -383,3 +383,41 @@ def test_queued_arr_torrent_resolves_as_arr(tmp_path):
     assert result.file_index == 0
     assert result.save_path == "/mnt/descargas/radarr"
     assert result.size == 2000
+
+
+def test_resolve_release_downloading_includes_file_metadata(tmp_path):
+    db = tmp_path / "catalogo.db"
+    init_db(db, MIGRATIONS)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO media_items(key,kind,tmdb,title,year) VALUES(?,?,?,?,?)",
+        ("movie:tmdb:13", "movie", 13, "Descargando", 2026),
+    )
+    asset_id = conn.execute("SELECT id FROM media_items").fetchone()[0]
+    conn.execute(
+        "INSERT INTO releases(asset_id,tracker,title,size_bytes,health,source,privacy,info_hash) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (asset_id, "HDO", "Descargando.mkv", 8000, "alive", "prowlarr", "private", "dlhash"),
+    )
+    release_id = conn.execute("SELECT id FROM releases").fetchone()[0]
+    conn.execute(
+        "INSERT INTO torrents(info_hash,release_id,tracker,state,save_path) "
+        "VALUES(?,?,?,?,?)",
+        ("dlhash", release_id, "HDO", "downloading", "/mnt/descargas/ondemand"),
+    )
+    torrent_id = conn.execute("SELECT id FROM torrents").fetchone()[0]
+    conn.execute(
+        "INSERT INTO torrent_files(asset_id,release_id,torrent_id,file_index,rel_path,"
+        "size_bytes,state,storage_location) VALUES(?,?,?,?,?,?,?,?)",
+        (asset_id, release_id, torrent_id, 0, "Descargando.mkv", 8000, "downloading", "LOCAL_DISK"),
+    )
+    file_id = conn.execute("SELECT id FROM torrent_files").fetchone()[0]
+    conn.commit()
+    conn.close()
+
+    res = Resolver(db).resolve_release("movie:tmdb:13", release_id)
+    assert res.source == "torrent"
+    assert res.file_id == file_id
+    assert res.file_index == 0
+    assert res.info_hash == "dlhash"
+    assert res.save_path == "/mnt/descargas/ondemand"

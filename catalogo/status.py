@@ -746,20 +746,49 @@ def asset_status(
                 FROM torrent_files f
                 JOIN torrents t ON t.id = f.torrent_id
                 JOIN releases r ON r.id = t.release_id
-                WHERE f.asset_id = ? AND f.file_index IS NOT NULL
+                WHERE f.asset_id = ?
+                  AND f.file_index IS NOT NULL
+                  AND f.state NOT IN ('evicted', 'missing')
                 ORDER BY f.id DESC
                 LIMIT 1
                 """,
                 (asset_id,),
             ).fetchone()
-        file_row = conn.execute(
-            """
-            SELECT file_index FROM torrent_files
-            WHERE asset_id = ? AND file_index IS NOT NULL
-            ORDER BY id DESC LIMIT 1
-            """,
-            (asset_id,),
-        ).fetchone()
+        if torrent is not None:
+            file_row = conn.execute(
+                """
+                SELECT file_index FROM torrent_files
+                WHERE asset_id = ?
+                  AND torrent_id = ?
+                  AND file_index IS NOT NULL
+                  AND state NOT IN ('evicted', 'missing')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (asset_id, int(torrent["id"])),
+            ).fetchone()
+        elif release_id is not None:
+            file_row = conn.execute(
+                """
+                SELECT file_index FROM torrent_files
+                WHERE asset_id = ?
+                  AND release_id = ?
+                  AND file_index IS NOT NULL
+                  AND state NOT IN ('evicted', 'missing')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (asset_id, int(release_id)),
+            ).fetchone()
+        else:
+            file_row = conn.execute(
+                """
+                SELECT file_index FROM torrent_files
+                WHERE asset_id = ?
+                  AND file_index IS NOT NULL
+                  AND state NOT IN ('evicted', 'missing')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (asset_id,),
+            ).fetchone()
 
         if release_id is not None:
             release = conn.execute(

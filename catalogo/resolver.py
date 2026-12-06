@@ -527,9 +527,12 @@ class Resolver:
             if int(row["release_id"] or -1) in target_ids
             or (rel_hash and (row["torrent_hash"] or "").strip().lower() == rel_hash)
         ]
+        active_file: Any = None
         for row in files:
             if row["state"] in ("evicted", "missing"):
                 continue
+            if active_file is None:
+                active_file = row
             if row["library_path"]:
                 result = self._local(
                     asset["key"], asset["id"], row, "library",
@@ -564,11 +567,33 @@ class Resolver:
             asset_id=asset["id"],
             source="torrent",
             reason="requested_release",
-            size=release["size_bytes"],
+            size=(
+                active_file["size_bytes"]
+                if active_file is not None and active_file["size_bytes"]
+                else release["size_bytes"]
+            ),
             release_id=release["id"],
+            file_id=active_file["id"] if active_file is not None else None,
+            file_index=(
+                active_file["file_index"] if active_file is not None else None
+            ),
             tracker=release["tracker"],
             health=release["health"],
-            info_hash=release["info_hash"],
+            info_hash=(
+                (active_file["torrent_hash"] or release["info_hash"])
+                if active_file is not None
+                else release["info_hash"]
+            ),
+            state=(
+                active_file["torrent_state"]
+                if active_file is not None
+                else None
+            ),
+            save_path=(
+                active_file["torrent_save_path"]
+                if active_file is not None
+                else None
+            ),
         )
 
     def resolve(self, key: str, release_id: int | None = None) -> Resolution:
