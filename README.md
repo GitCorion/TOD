@@ -21,7 +21,7 @@ soporte para **Prowlarr**, **Jackett**, **TMDB** y sincronización vía API con
   <img src="docs/assets/catalog-dark.png" alt="Biblioteca de TOD: filtros por estado, perfil, calidad y descargas." width="100%">
 </p>
 
-<p align="center"><sub>Estado: beta activa. La interfaz y la API pueden cambiar entre versiones menores.</sub></p>
+<p align="center"><sub>Estado: beta. La interfaz y la API pueden cambiar entre versiones menores.</sub></p>
 
 ## Características principales
 
@@ -117,17 +117,17 @@ series/Título (Año)/Season 01/Título S01E01 - 1080p Cast.strm
 
 ### Desde una release
 
-Cada publicación incluye imagen Docker en `ghcr.io/gitcorion/tod`, paquete
-Python (`.whl`) y `docker-compose.release.yml`:
+Cada release incluye la imagen Docker en `ghcr.io/gitcorion/tod`, el paquete
+Python (`.whl`), `docker-compose.release.yml` y `env.docker.example`:
 
 - **Docker**: descarga `docker-compose.release.yml` y `env.docker.example` desde
   la [última release](https://github.com/GitCorion/TOD/releases/latest),
-  renombra el segundo a `.env`, ajusta `TOD_WEB_ALLOWED_HOSTS` y las claves, y
-  ejecuta `docker compose -f docker-compose.release.yml up -d`.
+  renombra `env.docker.example` a `.env`, ajusta `TOD_WEB_ALLOWED_HOSTS` y las
+  claves, y ejecuta `docker compose -f docker-compose.release.yml up -d`.
 - **Python 3.11+**: instala el `.whl` y arranca con
   `tod service --host 0.0.0.0 --port 8773`.
 
-### Con Docker Compose (desde código)
+### Con Docker Compose (instalación básica)
 
 Despliega TOD junto con qBittorrent, Jellyfin, Prowlarr y Jackett:
 
@@ -147,7 +147,7 @@ docker compose up -d --build
 | Prowlarr | `9696` | Gestor de indexers |
 | Jackett | `9117` | Gestor de indexers alternativo |
 
-Consulta [docs/DOCKER.md](docs/DOCKER.md) para detalles sobre volúmenes y
+Consulta la [guía de Docker](docs/DOCKER.md) para detalles sobre volúmenes y
 variables de entorno.
 
 ### Suite completa con perfiles
@@ -226,10 +226,10 @@ con precedencia sobre las variables de entorno, dividida en siete secciones bajo
 
 ## Seguridad
 
-TOD está pensado para ejecutarse en LAN o tras WireGuard (**no exponer el puerto
-`8773` a Internet**). Las rutas de reproducción no requieren token web y los
-secretos se guardan en `var/tod.db` (`0600`), o en `/config/tod.db` en Docker.
-Consulta [SECURITY.md](SECURITY.md).
+TOD está pensado para ejecutarse en una LAN o tras WireGuard (**no exponer el
+puerto `8773` a Internet**). Las rutas de reproducción no requieren token web y
+los secretos se guardan en `var/tod.db` (`0600`), o en `/config/tod.db` en
+Docker. Consulta la [política de seguridad](SECURITY.md).
 
 ## Desarrollo
 
@@ -269,4 +269,4 @@ incluye además [Seerr](https://github.com/seerr-team/seerr) para las peticiones
 
 ## Licencia
 
-MIT. Consulta [LICENSE](LICENSE).
+MIT. Consulta la [licencia](LICENSE).
