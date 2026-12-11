@@ -12,6 +12,7 @@ data/
 .env.*
 !.env.example
 !.env.docker.example
+!.env.suite.example
 
 # Python
 __pycache__/

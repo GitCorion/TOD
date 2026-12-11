@@ -142,6 +142,20 @@ docker compose up -d --build
 Consulta [docs/DOCKER.md](docs/DOCKER.md) para detalles sobre volúmenes y
 variables de entorno.
 
+### Suite completa con perfiles
+
+Si quieres levantar el stack completo (Jellyfin, qBittorrent, Prowlarr,
+Radarr, Sonarr y Seerr) sin duplicar los servicios que ya tengas:
+
+```bash
+cp .env.suite.example .env
+# Ajusta PUID/PGID, TZ, TOD_WEB_ALLOWED_HOSTS y COMPOSE_PROFILES
+docker compose -f docker-compose.suite.yml up -d --build
+```
+
+Cada servicio tiene su perfil; quita de `COMPOSE_PROFILES` lo que ya tengas y
+apunta TOD a su URL externa. Consulta [docs/SUITE.md](docs/SUITE.md).
+
 ### Con systemd (Linux)
 
 ```bash
@@ -224,6 +238,7 @@ Para instalar como paquete del sistema (`pip install .` y
 ## Documentación
 
 - [Docker Compose](docs/DOCKER.md)
+- [Suite completa con perfiles](docs/SUITE.md)
 - [Arquitectura](docs/ARCHITECTURE.md)
 - [Diseño de la interfaz](DESIGN.md)
 - [Operación y mantenimiento](docs/OPERATIONS.md)

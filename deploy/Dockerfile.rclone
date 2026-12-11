@@ -1,0 +1,31 @@
+# Imagen opcional para quien reproduce desde un montaje rclone + Real-Debrid.
+# No se usa en la suite normal: mantiene la imagen principal sin rclone.
+#
+#   docker compose -f docker-compose.suite.yml \
+#                  -f docker-compose.rclone.yml up -d --build
+
+FROM rclone/rclone:latest AS rclone
+
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
+
+COPY pyproject.toml README.md LICENSE ./
+COPY catalogo ./catalogo
+
+# PyNaCl descifra los bloques de los remotos rclone crypt.
+RUN pip install --no-cache-dir "pynacl>=1.5"
+
+# Binario estático de rclone: TOD lo usa para `rclone link` y `rclone reveal`.
+COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
+
+EXPOSE 8773
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8773/healthz', timeout=3)"
+
+CMD ["python", "-m", "catalogo.cli", "service", "--host", "0.0.0.0", "--port", "8773"]

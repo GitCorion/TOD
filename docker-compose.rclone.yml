@@ -1,0 +1,57 @@
+# Overlay opcional para reproducir desde un montaje rclone + Real-Debrid.
+#
+# Requiere un rclone.conf propio en ./data/config/rclone/rclone.conf y un
+# remoto que soporte `rclone link` (el caso documentado es 1fichier):
+#
+#   docker compose -f docker-compose.suite.yml \
+#                  -f docker-compose.rclone.yml up -d --build
+#
+# Esto construye TOD con rclone y PyNaCl solo para este despliegue; la imagen
+# normal sigue sin rclone. El montaje necesita propagación rshared (Linux).
+
+services:
+  tod:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.rclone
+    volumes:
+      - ./data/config/tod:/config
+      - ./data/media:/media
+      - ./data/downloads:/downloads
+      - ./data/config/rclone:/config/rclone:ro
+      - ./data/rd:/media/rd:rshared
+
+  rclone:
+    image: rclone/rclone:latest
+    container_name: tod-rclone
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      RCLONE_CONFIG: /config/rclone/rclone.conf
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    devices:
+      - /dev/fuse:/dev/fuse
+    volumes:
+      - ./data/config/rclone:/config/rclone:ro
+      - ./data/rclone-cache:/cache
+      - ./data/rd:/media/rd:rshared
+    command:
+      - mount
+      - ${RCLONE_REMOTE:-fichier:}
+      - /media/rd
+      - --allow-other
+      - --allow-non-empty
+      - --read-only
+      - --uid
+      - "${PUID:-1000}"
+      - --gid
+      - "${PGID:-1000}"
+      - --vfs-cache-mode=full
+      - --vfs-cache-max-size=${RCLONE_CACHE_SIZE:-20G}
+      - --vfs-cache-max-age=24h
+      - --cache-dir=/cache
+      - --dir-cache-time=20s
+      - --log-level=INFO

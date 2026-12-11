@@ -1,0 +1,175 @@
+# Suite completa de TOD con perfiles.
+#
+#   cp .env.suite.example .env
+#   docker compose -f docker-compose.suite.yml up -d --build
+#
+# Cada servicio opcional tiene su perfil y también el perfil `full`. Quien ya
+# tenga Jellyfin, Radarr o Sonarr solo tiene que quitar su perfil de
+# COMPOSE_PROFILES y apuntar TOD a la URL externa.
+#
+# Para Real-Debrid + rclone hay un overlay aparte (docker-compose.rclone.yml)
+# que construye una imagen con rclone y PyNaCl sin tocar la imagen normal.
+
+name: tod
+
+services:
+  tod:
+    build: .
+    image: ghcr.io/gitcorion/tod:local
+    container_name: tod
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      TOD_RUNTIME: docker
+      TOD_DB: /config/tod.db
+      TOD_CATALOG_LIBRARY: /media/catalogo
+      TOD_LIBRARY_ROOT: /media
+      TOD_LIBRARY_ROOT_MOVIES: /media/movies
+      TOD_LIBRARY_ROOT_SERIES: /media/series
+      TOD_DOWNLOADS_ROOT: /downloads
+      TOD_ONDEMAND_SAVE: /downloads/ondemand
+      TOD_SEED_ROOT: /downloads/catalogo
+      TOD_STRM_ROOTS: /media/catalogo
+      TOD_PLAYBACK_BASE_URL: ${TOD_PLAYBACK_BASE_URL:-http://tod:8773}
+      TOD_WEB_ALLOWED_HOSTS: ${TOD_WEB_ALLOWED_HOSTS:-localhost,127.0.0.1},tod
+      TOD_WEB_TOKEN: ${TOD_WEB_TOKEN:-}
+      QBIT_URL: ${QBIT_URL:-http://qbittorrent:8080}
+      QBIT_USER: ${QBIT_USER:-admin}
+      QBIT_PASS: ${QBIT_PASS:-}
+      PROWLARR_URL: ${PROWLARR_URL:-http://prowlarr:9696/api/v1}
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY:-}
+      JACKETT_URL: ${JACKETT_URL:-http://jackett:9117/api/v2.0}
+      JACKETT_API_KEY: ${JACKETT_API_KEY:-}
+      JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      RD_API_KEY: ${RD_API_KEY:-}
+      RD_ENABLED: ${RD_ENABLED:-0}
+      RCLONE_CONFIG: /config/rclone/rclone.conf
+    ports:
+      - "${TOD_PORT:-8773}:8773"
+    volumes:
+      - ./data/config/tod:/config
+      - ./data/media:/media
+      - ./data/downloads:/downloads
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: tod-jellyfin
+    restart: unless-stopped
+    profiles: ["jellyfin", "full"]
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+    ports:
+      - "${JELLYFIN_PORT:-8096}:8096"
+    volumes:
+      - ./data/config/jellyfin:/config
+      - ./data/media:/media
+    # Transcodificación por hardware en Intel/AMD: descomenta y comprueba
+    # que el host tiene /dev/dri.
+    # devices:
+    #   - /dev/dri:/dev/dri
+
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: tod-qbittorrent
+    restart: unless-stopped
+    profiles: ["qbittorrent", "full"]
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+      WEBUI_PORT: 8080
+    ports:
+      - "${QBIT_WEB_PORT:-8080}:8080"
+      - "6881:6881"
+      - "6881:6881/udp"
+    volumes:
+      - ./data/config/qbittorrent:/config
+      - ./data/downloads:/downloads
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: tod-prowlarr
+    restart: unless-stopped
+    profiles: ["prowlarr", "full"]
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+    ports:
+      - "${PROWLARR_PORT:-9696}:9696"
+    volumes:
+      - ./data/config/prowlarr:/config
+
+  jackett:
+    image: lscr.io/linuxserver/jackett:latest
+    container_name: tod-jackett
+    restart: unless-stopped
+    # Alternativa a Prowlarr. No entra en `full` para no duplicar indexers.
+    profiles: ["jackett"]
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+    ports:
+      - "${JACKETT_PORT:-9117}:9117"
+    volumes:
+      - ./data/config/jackett:/config
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: tod-radarr
+    restart: unless-stopped
+    profiles: ["radarr", "full"]
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+    ports:
+      - "${RADARR_PORT:-7878}:7878"
+    volumes:
+      - ./data/config/radarr:/config
+      - ./data/media:/media
+      - ./data/downloads:/downloads
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: tod-sonarr
+    restart: unless-stopped
+    profiles: ["sonarr", "full"]
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+    ports:
+      - "${SONARR_PORT:-8989}:8989"
+    volumes:
+      - ./data/config/sonarr:/config
+      - ./data/media:/media
+      - ./data/downloads:/downloads
+
+  seerr:
+    image: ghcr.io/seerr-team/seerr:latest
+    container_name: tod-seerr
+    restart: unless-stopped
+    # Jellyseerr y Overseerr se unificaron en Seerr (febrero 2026).
+    # La imagen corre como UID 1000 y necesita un init propio.
+    init: true
+    profiles: ["seerr", "full"]
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      LOG_LEVEL: info
+      PORT: 5055
+    ports:
+      - "${SEERR_PORT:-5055}:5055"
+    volumes:
+      # Volumen con nombre: Docker conserva el propietario 1000 de la imagen.
+      - seerr-config:/app/config
+
+volumes:
+  seerr-config:
