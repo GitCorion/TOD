@@ -174,9 +174,11 @@ def clean_broken(
                 )
                 try:
                     from .strm import prune_release_variant
-                    prune_release_variant(db_path, out_dir, release_id)
-                except Exception:
-                    pass
+                    report["strm_removed"].extend(
+                        prune_release_variant(db_path, root, release_id)
+                    )
+                except Exception as exc:
+                    report["errors"].append(f"strm: {str(exc)[:150]}")
             conn.execute(
                 "UPDATE torrents SET state = 'removed', qbit_state = 'removed', "
                 "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') "
