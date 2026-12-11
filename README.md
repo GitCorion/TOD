@@ -73,13 +73,13 @@ Un único proceso sirve la interfaz web y la API (`/api/*`), el motor de
 reproducción (`/play`, `/resolve`, `/sources`, `/status`, `/catalog/lookup`,
 `/prepare`, `/lease`) y el planificador de tareas periódicas.
 
-### Ecosistema Medusa
+## Ecosistema Medusa
 
-| Componente | Función |
-|---|---|
-| [Medusa](https://github.com/GitCorion/Medusa) | Cliente nativo para Android TV y tablet que reproduce desde Jellyfin. |
-| [Medusa-Jellyfin-Plugin](https://github.com/GitCorion/Medusa-Jellyfin-Plugin) | Plugin de Jellyfin que expone `/Medusa/Capabilities`, `/Status`, `/Prepare` y `/Lease` para preparación bajo demanda y negociación de versiones. |
-| **TOD** | Servidor de biblioteca, selección de releases, `.strm` y streaming por rangos. |
+| Componente | Función | Cuándo hace falta |
+|---|---|---|
+| [Medusa](https://github.com/GitCorion/Medusa) | Cliente nativo para Android TV, Google TV, Fire TV y tablet que reproduce desde Jellyfin. | Siempre |
+| [Medusa-Jellyfin-Plugin](https://github.com/GitCorion/Medusa-Jellyfin-Plugin) | Puente entre Jellyfin y TOD: estado, preparación, *lease* y negociación de versiones. | Solo si usas TOD |
+| **TOD** (este repositorio) | Biblioteca bajo demanda: releases, cola de qBittorrent, `.strm` y streaming por rangos. | Solo para contenido bajo demanda |
 
 ## Funcionamiento de `.strm` y versiones
 
