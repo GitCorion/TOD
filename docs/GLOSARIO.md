@@ -18,6 +18,7 @@ Estos son los términos oficiales que deben aparecer en pantalla:
 | **Release** | Un candidato torrent concreto (en tablas de búsqueda y detalle). | `release` |
 | **Fuente** | Indicador general de disponibilidad reproducible (*Sin fuente*, *Fuente viva*). | `source` |
 | **Buscados** | Sección estilo *Wanted* con *Faltantes*, *Mejorables* y *Próximos*. | `monitor` |
+| **Personas** | Actores y directores de TMDB: ficha, filmografía y monitorización de estrenos. | `people` |
 | **Cola** | Descargas y siembras activas en qBittorrent. | `downloads` |
 | **Blocklist** | Releases bloqueados manualmente o por fallos para no volver a usarlos. | `blocklist` |
 | **Carpeta de los .strm** | Carpeta donde TOD escribe los ficheros que lee Jellyfin. | `catalog_library` |

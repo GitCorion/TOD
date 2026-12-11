@@ -31,12 +31,20 @@ soporte para **Prowlarr**, **Jackett**, **TMDB** y sincronización vía API con
   configurable de releases, calidad objetivo (*cutoff*), bloqueo de formatos
   (CAM, ISO/BDMV) y reglas de idioma (cualquier idioma, castellano primero o
   solo castellano).
+- **Filtro de calidad del catálogo**: las altas de personas, listas, RSS y
+  TMDB descartan cortos, especiales y fichas sin sinopsis o sin valoraciones
+  suficientes. Los estrenos futuros quedan exentos y la limpieza de títulos
+  viejos sin fuente está disponible como tarea manual en **Tareas**
+  (*Limpiar títulos sin calidad*).
 - **Búsqueda automática e interactiva**: selección manual por título o
   temporada completa (incluidos packs), fijación de release por defecto,
   descarga forzada y gestión de **Blocklist**.
 - **Buscados y Calendario**: seguimiento de *Faltantes*, *Mejorables* (por
   debajo de la calidad objetivo) y *Próximos* estrenos, además de listas de
   importación programadas desde TMDB o URLs JSON.
+- **Personas y filmografía**: búsqueda de actores y directores en TMDB, ficha
+  con reparto y créditos, monitorización de sus próximos estrenos y alta
+  masiva de sus películas y series.
 - **`.strm` multiversión y `.nfo`**: generación automática de un `.strm`
   principal y variantes por calidad/audio/tracker para Jellyfin, con plantillas
   de nombrado configurables.
