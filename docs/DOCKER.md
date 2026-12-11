@@ -1,7 +1,8 @@
 # Docker Compose
 
 > Para el stack completo con Radarr, Sonarr y Seerr, y para saltarte los
-> servicios que ya tengas, usa [docker-compose.suite.yml](SUITE.md).
+> servicios que ya tengas, usa la [suite con perfiles](SUITE.md)
+> (`docker-compose.suite.yml`).
 
 El compose levanta cinco contenedores:
 
