@@ -1,7 +1,8 @@
 # Contribuir a TOD
 
 1. Haz un fork y crea una rama: `git switch -c feat/cambio`.
-2. Instala en modo editable: `python3 -m pip install -e .`.
+2. Instala en modo editable con dependencias de desarrollo:
+   `python3 -m pip install -e ".[dev]"`.
 3. Ejecuta los tests antes de abrir el PR:
 
 ```bash

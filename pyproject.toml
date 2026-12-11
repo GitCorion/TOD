@@ -24,7 +24,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "pynacl>=1.5"]
 debrid = ["pynacl>=1.5"]
 
 [project.urls]
