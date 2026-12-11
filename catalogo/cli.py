@@ -884,6 +884,19 @@ def cmd_prune_library(args, config: Config) -> int:
     return 0
 
 
+def cmd_quality_prune(args, config: Config) -> int:
+    from .quality_prune import prune as prune_low_quality
+
+    report = prune_low_quality(
+        str(config.db_path),
+        config,
+        dry_run=not args.execute,
+        limit=args.limit,
+    )
+    _print(report)
+    return 0
+
+
 def cmd_prune_packs(args, config: Config) -> int:
     report = prune_misassigned_packs(
         str(config.db_path), dry_run=not args.execute
@@ -1473,6 +1486,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--execute", action="store_true")
 
     p = sub.add_parser(
+        "quality-prune",
+        help="borra películas sin fuente que no superan el filtro de calidad",
+    )
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--execute", action="store_true")
+
+    p = sub.add_parser(
         "prune-packs",
         help="borra packs asignados a episodios de otra temporada",
     )
@@ -1641,6 +1661,7 @@ def main(argv: list[str] | None = None) -> int:
         "delete-tracker": cmd_delete_tracker,
         "jellyfin-leases": cmd_jellyfin_leases,
         "prune-library": cmd_prune_library,
+        "quality-prune": cmd_quality_prune,
         "prune-packs": cmd_prune_packs,
         "monitor-all": cmd_monitor_all,
         "bridge": cmd_bridge,

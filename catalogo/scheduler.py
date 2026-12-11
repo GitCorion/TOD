@@ -77,6 +77,11 @@ DEFAULT_TASKS: tuple[TaskSpec, ...] = (
         params={"limit": 1, "execute": True},
     ),
     TaskSpec(
+        "people-sync", "Sincronizar personas", "people-sync",
+        "Busca nuevos estrenos de las personas monitorizadas y los añade para seguimiento.",
+        schedule="daily", at="04:00",
+    ),
+    TaskSpec(
         "monitor", "Buscar monitorizados", "monitor",
         "Busca releases de los títulos monitorizados ya estrenados.",
         schedule="daily", at="04:20",
@@ -108,7 +113,7 @@ DEFAULT_TASKS: tuple[TaskSpec, ...] = (
     ),
     TaskSpec(
         "import-list-sync", "Listas de importación", "import-list-sync",
-        "Sincroniza listas automáticas (TMDB Colecciones, Populares, URL).",
+        "Sincroniza las listas de importación (TMDB listas, colecciones, populares, Discover y URL).",
         interval=6 * 3600,
         enabled=False,
     ),

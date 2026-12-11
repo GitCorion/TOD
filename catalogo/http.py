@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from . import debrid_stream, language_settings, play_intents, stream_leases
+from . import debrid, debrid_stream, language_settings, play_intents, stream_leases
 from .config import media_type
 from .db import connect
 from .backend import BackendError, CapacityError, NoSource, ReleaseUnavailable
@@ -932,6 +932,24 @@ class CatalogHandler(BaseHTTPRequestHandler):
             # para que el plugin pueda anunciarlo y ofrecer alternativas.
             if release_id is None:
                 status = self._local_ready_status(key, status)
+            if (
+                not head
+                and debrid.enabled(self.config)
+                and status.get("stream_ready")
+                and status.get("source") in ("library", "local_seed")
+            ):
+                try:
+                    resolved = (
+                        self.resolver.resolve_release(key, release_id)
+                        if release_id is not None
+                        else self.resolver.resolve(key)
+                    )
+                    if resolved.source in ("library", "local_seed") and resolved.path:
+                        debrid_stream.prewarm(
+                            self.config, resolved.path, size=resolved.size
+                        )
+                except Exception:
+                    pass
             return self._json(200, status, head=head)
 
         if parsed.path == "/media-info":
@@ -952,6 +970,10 @@ class CatalogHandler(BaseHTTPRequestHandler):
             if info is None:
                 return self._json(
                     404, {"error": "sin_media_info", "key": key}, head=head
+                )
+            if not head and debrid.enabled(config):
+                debrid_stream.prewarm(
+                    config, info.get("local_path"), size=info.get("size_bytes")
                 )
             # Con Real-Debrid el fichero se sirve desde /play: no se anuncia
             # local_path para que el plugin no reescriba el .strm al montaje.

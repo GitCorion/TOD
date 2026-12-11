@@ -176,3 +176,19 @@ def test_direct_local_enabled_reads_db_override(tmp_path):
     conn.commit()
     conn.close()
     assert direct_local_enabled(db) is True
+
+
+def test_direct_path_map_never_calls_filesystem_resolve(tmp_path, monkeypatch):
+    from catalogo.strm import direct_path_map
+
+    db, releases, first, _, _ = _seed(tmp_path)
+
+    def forbidden_resolve(self, *args, **kwargs):
+        raise AssertionError(f"resolve() no debe llamarse sobre {self}")
+
+    monkeypatch.setattr(Path, "resolve", forbidden_resolve)
+    mapping = direct_path_map(db)
+    assert mapping[str(first)] == (KEY, releases[0])
+    path = tmp_path / "Directa.strm"
+    path.write_text(f"{first}\n", encoding="utf-8")
+    assert strm_identity(db, path, path_map=mapping) == (KEY, releases[0])

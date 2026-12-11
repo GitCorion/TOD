@@ -3,6 +3,7 @@ import { esc, fmtInt, fmtShortDate, pct } from '../format.js';
 import { updateQuery } from '../router.js';
 import { state } from '../store.js';
 import { $, backdropUrl, badge, bar, empty, icon, poster, setActiveNav, setHeader, status } from '../ui.js';
+import { loadTitleCredits } from './people.js';
 
 function episodeStatus(ep) {
   if (ep.available === false) return status('Sin estrenar', 'muted');
@@ -269,5 +270,8 @@ export async function renderSeries({ params, query, signal }) {
         </div>
       </div>
     </div>
+
+    <section class="panel section hidden" id="creditsSection"></section>
   `;
+  loadTitleCredits('series', tmdb, signal);
 }

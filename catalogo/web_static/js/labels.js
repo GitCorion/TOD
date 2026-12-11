@@ -44,6 +44,7 @@ const ORIGIN = {
   backfill: 'Búsqueda histórica',
   qbit: 'qBittorrent',
   collection: 'Saga',
+  person: 'Persona',
   auto: 'Monitorización',
   legacy: 'Catálogo previo',
   mixed: 'Varios orígenes',
@@ -77,6 +78,7 @@ export const JOB_LABELS = {
   evict: 'Liberar espacio',
   seeding: 'Mantener siembra mínima',
   'prune-library': 'Limpiar .strm de Radarr/Sonarr',
+  'quality-prune': 'Limpiar títulos sin calidad',
   'sync-library': 'Escanear ficheros de Radarr/Sonarr',
   'arr-mirror': 'Espejo Radarr/Sonarr',
   'arr-sync-item': 'Webhook Radarr/Sonarr',
@@ -91,6 +93,7 @@ export const JOB_LABELS = {
   'worker-cycle': 'Ciclo de mantenimiento',
   bridge: 'Puente a Radarr/Sonarr',
   'restore-strm': 'Reconciliar .strm',
+  'people-sync': 'Sincronizar personas',
 };
 
 export const EVENT_LABELS = {
@@ -129,6 +132,10 @@ export const EVENT_LABELS = {
   'web.release_health': 'Salud del release',
   'web.intake_torrent': 'Torrent manual añadido',
   'web.prepare': 'Preparación de reproducción',
+  'web.person_monitor': 'Persona monitorizada',
+  'web.person_unmonitor': 'Persona retirada',
+  'web.person_sync': 'Sincronizar personas',
+  'web.person_add': 'Añadir títulos de persona',
   'webhook.arr': 'Webhook Radarr/Sonarr',
 };
 
@@ -331,6 +338,11 @@ export const TASKS = [
     ],
   },
   {
+    kind: 'people-sync', title: 'Sincronizar personas', category: 'biblioteca',
+    desc: 'Revisa las personas monitorizadas en TMDB e incorpora nuevos títulos o estrenos.',
+    fields: [],
+  },
+  {
     kind: 'sync-library', title: 'Escanear ficheros de Radarr/Sonarr', category: 'biblioteca',
     desc: 'Solo actualiza ficheros ya descargados en disco (no importa altas nuevas).',
     fields: [],
@@ -348,6 +360,15 @@ export const TASKS = [
     kind: 'prune-library', title: 'Limpiar .strm de Radarr/Sonarr', category: 'biblioteca',
     desc: 'Borra .strm de títulos que ya tienen fichero en Radarr/Sonarr.',
     fields: [
+      { name: 'execute', label: 'Aplicar cambios reales', type: 'checkbox', value: false },
+    ],
+    danger: true,
+  },
+  {
+    kind: 'quality-prune', title: 'Limpiar títulos sin calidad', category: 'biblioteca',
+    desc: 'Analiza películas sin fuente y borra cortos o fichas sin sinopsis ni valoraciones.',
+    fields: [
+      { name: 'limit', label: 'Máximo a borrar (0 = sin límite)', type: 'number', value: 0, min: 0 },
       { name: 'execute', label: 'Aplicar cambios reales', type: 'checkbox', value: false },
     ],
     danger: true,

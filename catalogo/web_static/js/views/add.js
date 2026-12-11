@@ -1,8 +1,10 @@
 import { api, apiPost } from '../api.js';
 import { esc, fmtInt, fmtRelative } from '../format.js';
 import { originLabel } from '../labels.js';
+import { navigate, parseRoute, updateQuery } from '../router.js';
 import { state } from '../store.js';
 import { $, badge, empty, icon, poster, setHeader, status, thumb, toast } from '../ui.js';
+import { departmentLabel, personAvatar } from './people.js';
 
 const MAX_TORRENT_BYTES = 600000;
 
@@ -210,8 +212,72 @@ async function refreshRecent() {
 function syncSubmitLabel() {
   const button = $('#addSubmit');
   if (!button || button.disabled) return;
+  const mode = parseRoute().query.get('mode') === 'person' ? 'person' : 'titles';
+  if (mode === 'person') {
+    button.textContent = 'Buscar';
+    return;
+  }
   const text = String($('#addText')?.value || '').trim();
   button.textContent = !text || !looksLikeList(text) ? 'Buscar' : 'Añadir';
+}
+
+function renderPeopleResults(items) {
+  const target = $('#addResult');
+  if (!target) return;
+  state.peopleSearchResults = items;
+  if (!items.length) {
+    target.innerHTML = `<div class="panel pad">${empty(
+      'Sin resultados',
+      'Prueba otro nombre o apellido.',
+    )}</div>`;
+    return;
+  }
+  const rows = items.map((person, index) => {
+    const known = (person.known_for || []).slice(0, 3).map((k) => k.title).filter(Boolean).join(', ');
+    const meta = [departmentLabel(person.known_for_department), known].filter(Boolean).join(' · ');
+    return `<div class="add-result" style="grid-template-columns:46px minmax(0,1fr) auto">
+      <a class="add-result-poster person-avatar-sm" href="#/person/${person.tmdb_id}">${personAvatar(person.profile_path, person.name, 'w185')}</a>
+      <a class="add-result-main" href="#/person/${person.tmdb_id}" style="text-decoration:none;color:inherit">
+        <strong>${esc(person.name || '—')} ${person.monitored ? status('Monitorizada', 'ok') : ''}</strong>
+        <small>${esc(meta || 'Persona en TMDB')}</small>
+      </a>
+      <div class="row" style="gap:6px">
+        <a class="btn btn-sm btn-ghost" href="#/person/${person.tmdb_id}">Ver filmografía</a>
+        <button class="btn btn-sm ${person.monitored ? 'btn-ghost' : 'btn-primary'}" type="button" data-action="person-monitor-open" data-source="search" data-index="${index}">
+          ${person.monitored ? 'Configurar' : `${icon('plus', 'sm')} Monitorizar`}
+        </button>
+      </div>
+    </div>`;
+  }).join('');
+  target.innerHTML = `
+    <div class="section-head">
+      <h2>Personas</h2>
+      <span>Abre la filmografía o configura su seguimiento</span>
+      <a class="right tiny" href="#/people">Ver monitorizadas</a>
+    </div>
+    <div class="add-results">${rows}</div>
+  `;
+}
+
+async function searchPeople(text) {
+  const button = $('#addSubmit');
+  const previous = button?.textContent || 'Buscar';
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Buscando…';
+  }
+  try {
+    const data = await api(`/api/people/search?q=${encodeURIComponent(text)}`);
+    renderPeopleResults((data.results || []).slice(0, 12));
+  } catch (error) {
+    renderError(error);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = previous;
+      syncSubmitLabel();
+    }
+  }
 }
 
 async function searchTitles(text) {
@@ -278,9 +344,19 @@ async function importList(text) {
 
 export async function submitAdd(form) {
   const text = String(form.elements.text?.value || '').trim();
+  const mode = parseRoute().query.get('mode') === 'person' ? 'person' : 'titles';
   if (!text) {
     form.elements.text?.focus();
-    toast('Escribe un título o pega un enlace', 'warn');
+    toast(mode === 'person' ? 'Escribe el nombre de una persona' : 'Escribe un título o pega un enlace', 'warn');
+    return;
+  }
+  const personUrlMatch = text.match(/themoviedb\.org\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?person\/(\d+)/i);
+  if (personUrlMatch && lines(text).length === 1) {
+    navigate('person', [personUrlMatch[1]]);
+    return;
+  }
+  if (mode === 'person') {
+    await searchPeople(text);
     return;
   }
   const items = lines(text);
@@ -426,21 +502,32 @@ export async function renderAdd({ query, params, signal }) {
   setHeader('Añadir');
   const recent = await api('/api/intake?flows=0', { signal }).catch(() => ({ batches: [] }));
   const initial = query.get('q') || '';
+  const mode = query.get('mode') === 'person' ? 'person' : 'titles';
+  const placeholder = mode === 'person'
+    ? 'Busca un actor, director, guionista o pega un enlace /person/ de TMDB'
+    : 'Busca un título, o pega un enlace de TMDB o una lista';
   $('#view').innerHTML = `
     <form class="panel pad add-search" data-form="add-submit">
+      <div class="row between" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
+        <div class="seg" role="tablist" aria-label="Tipo de búsqueda">
+          <button type="button" class="seg-item ${mode === 'titles' ? 'active' : ''}" data-action="add-mode" data-mode="titles">${icon('film', 'sm')} Títulos</button>
+          <button type="button" class="seg-item ${mode === 'person' ? 'active' : ''}" data-action="add-mode" data-mode="person">${icon('user', 'sm')} Personas</button>
+        </div>
+        <a class="tiny" href="#/people">Personas monitorizadas</a>
+      </div>
       <div class="add-search-main">
         <label class="add-search-field">
           ${icon('search')}
           <textarea id="addText" name="text" rows="2" spellcheck="false"
-            placeholder="Busca un título, o pega un enlace de TMDB o una lista"
+            placeholder="${esc(placeholder)}"
             aria-describedby="addHelp">${esc(initial)}</textarea>
         </label>
         <button type="submit" class="btn btn-primary" id="addSubmit">Buscar</button>
       </div>
       <div class="add-search-options">
-        <label class="inline check" title="Si ahora no hay fuente, TOD buscará releases automáticamente cuando aparezcan">
+        ${mode === 'titles' ? `<label class="inline check" title="Si ahora no hay fuente, TOD buscará releases automáticamente cuando aparezcan">
           <input type="checkbox" id="addFollow" checked> Monitorizar automáticamente si falta fuente
-        </label>
+        </label>` : '<span class="tiny faint">Busca actores o directores para consultar su filmografía o monitorizar sus estrenos.</span>'}
         <div class="row">
           <button type="button" class="btn btn-sm btn-ghost" data-action="torrent-pick">
             ${icon('upload', 'sm')} Subir .torrent
@@ -452,7 +539,7 @@ export async function renderAdd({ query, params, signal }) {
         <summary style="padding:6px 10px;font-size:12px;font-weight:500">Importación por lotes, enlaces TMDB o .torrent</summary>
         <div class="adv-box-body" style="padding:8px 10px">
           <p class="tiny faint add-help" id="addHelp">
-            Pulsa <kbd>Enter</kbd> para buscar por título, o <kbd>Mayús+Enter</kbd> para pegar varias líneas (enlaces o IDs de TMDB) y añadirlas de golpe. También puedes subir un fichero <span class="mono">.torrent</span> directo a qBittorrent.
+            Pulsa <kbd>Enter</kbd> para buscar por título o persona, o <kbd>Mayús+Enter</kbd> para pegar varias líneas (enlaces o IDs de TMDB) y añadirlas de golpe. También puedes subir un fichero <span class="mono">.torrent</span> directo a qBittorrent.
           </p>
         </div>
       </details>
@@ -461,7 +548,9 @@ export async function renderAdd({ query, params, signal }) {
     <div class="add-layout">
       <div class="add-main">
         <div id="addResult" class="add-result-host" aria-live="polite">
-          <div class="panel pad">${empty('Busca un título', 'Escribe el nombre, o pega un enlace de TMDB. Los resultados aparecen aquí.')}</div>
+          <div class="panel pad">${mode === 'person'
+            ? empty('Busca una persona', 'Escribe el nombre de un actor, director o guionista para ver su filmografía o monitorizarlo.')
+            : empty('Busca un título', 'Escribe el nombre, o pega un enlace de TMDB. Los resultados aparecen aquí.')}</div>
         </div>
       </div>
       <aside class="add-aside" aria-label="Últimas entradas">
@@ -482,7 +571,8 @@ export async function renderAdd({ query, params, signal }) {
   });
   syncSubmitLabel();
   if (initial) {
-    if (looksLikeList(initial)) await importList(initial);
+    if (mode === 'person') await searchPeople(initial);
+    else if (looksLikeList(initial)) await importList(initial);
     else await searchTitles(initial);
   }
 }

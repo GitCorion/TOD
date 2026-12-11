@@ -9,6 +9,8 @@ import { renderCatalog } from './views/catalog.js';
 import { renderMonitor } from './views/monitor.js';
 import { renderPlayback } from './views/playback.js';
 import { renderCollection } from './views/collection.js';
+import { renderPeople } from './views/people.js';
+import { renderPerson } from './views/person.js';
 import { renderSeries } from './views/series.js';
 import { renderTitle } from './views/title.js';
 import { renderAdd } from './views/add.js';
@@ -29,6 +31,8 @@ const ROUTES = {
   monitor: { title: 'Buscados', render: renderMonitor },
   playback: { title: 'Reproducción', render: renderPlayback },
   collection: { title: 'Saga', render: renderCollection },
+  people: { title: 'Personas', render: renderPeople },
+  person: { title: 'Persona', render: renderPerson },
   series: { title: 'Serie', render: renderSeries },
   title: { title: 'Ficha', render: renderTitle },
   add: { title: 'Añadir', render: renderAdd },

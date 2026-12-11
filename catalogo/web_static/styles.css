@@ -1724,3 +1724,45 @@ html[data-theme="light"] .detail-backdrop-scrim {
   .playback-step { grid-template-columns: 14px minmax(0, 1fr); }
   .playback-step > .tiny { grid-column: 2; }
 }
+
+/* Personas y reparto */
+.person-hero-avatar { border-radius: var(--radius-lg); }
+.person-avatar-sm { aspect-ratio: 2 / 3; border-radius: var(--radius); overflow: hidden; background: var(--paper-deep); display: grid; place-items: center; }
+.person-avatar-sm img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.person-thumb {
+  width: 36px; height: 36px; border-radius: 999px; overflow: hidden;
+  background: var(--paper-deep); border: 1px solid var(--rule);
+  flex: 0 0 auto; display: grid; place-items: center;
+}
+.person-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.person-thumb .noimg { font-size: 12px; color: var(--faint); font-weight: 600; }
+
+.credits-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 8px;
+}
+.credit-chip {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 8px; border-radius: var(--radius);
+  border: 1px solid var(--rule); background: var(--paper-soft);
+  text-decoration: none; color: inherit; min-width: 0;
+  transition: background .12s ease, border-color .12s ease;
+}
+.credit-chip:hover { background: var(--hover); border-color: var(--rule-dark); text-decoration: none; }
+.credit-avatar {
+  width: 38px; height: 38px; border-radius: 999px; overflow: hidden;
+  background: var(--paper-deep); border: 1px solid var(--rule);
+  flex: 0 0 auto; display: grid; place-items: center;
+}
+.credit-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.credit-avatar .noimg { font-size: 12px; color: var(--faint); font-weight: 600; }
+.credit-info { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.credit-info strong {
+  font-size: 12.5px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.credit-info small {
+  font-size: 11px; color: var(--faint);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}

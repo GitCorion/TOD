@@ -615,3 +615,165 @@ def test_serialize_never_exposes_real_debrid_token(tmp_path):
     assert item["configured"] is True
     assert item["value"] == ""
     assert TOKEN not in json.dumps(payload)
+
+
+def test_remote_file_fetch_retries_transient_error(monkeypatch):
+    calls = 0
+
+    def fake_urlopen(request, timeout=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _Response(b"ok", status=200, headers={"Content-Length": "2"})
+        if calls == 2:
+            raise urllib.error.URLError("transient reset")
+        return _Response(
+            b"payload",
+            status=206,
+            headers={"Content-Range": "bytes 0-6/7"},
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(debrid_stream.time, "sleep", lambda _s: None)
+    remote = debrid_stream.RemoteFile("https://example.invalid/video.mkv")
+    assert remote.fetch(0, 7) == b"payload"
+    assert calls == 3
+
+
+def test_debrid_prewarm_populates_source_cache(tmp_path, monkeypatch):
+    debrid_stream.clear_caches()
+    blob = b"hello-debrid-prewarm"
+    remote_path = str(tmp_path / "remote" / "movie.mkv")
+    Path(remote_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(remote_path).write_bytes(blob)
+
+    monkeypatch.setattr(
+        rclone_links,
+        "remote_for_path",
+        lambda p: "1fichier:Peliculas/movie.mkv" if str(p) == remote_path else None,
+    )
+    opened = 0
+
+    def fake_open(cfg, rem, reported_size):
+        nonlocal opened
+        opened += 1
+        rf = object.__new__(debrid_stream.RemoteFile)
+        rf.url = "https://example.invalid/direct"
+        rf.timeout = 5.0
+        rf.initial_bytes = blob
+        rf.size = len(blob)
+        rf.etag = '"rd-prewarm"'
+        rf.fetch = lambda off, ln: blob[off:off + ln]
+        return debrid_stream.Source(
+            remote=rf, size=len(blob), enc_size=len(blob), encrypted=False
+        )
+
+    monkeypatch.setattr(debrid_stream, "_open_source", fake_open)
+    config = _config(tmp_path, real_debrid_enabled=True, real_debrid_api_key=TOKEN)
+    assert debrid_stream.prewarm(config, remote_path, size=len(blob)) is True
+
+    import time as _t
+    deadline = _t.monotonic() + 2.0
+    key = debrid_stream._source_key(config, "1fichier:Peliculas/movie.mkv", len(blob))
+    while _t.monotonic() < deadline and debrid_stream._cached_source(key) is None:
+        _t.sleep(0.01)
+
+    assert opened == 1
+    assert debrid_stream._cached_source(key) is not None
+    assert debrid_stream.prewarm(config, remote_path, size=len(blob)) is False
+    debrid_stream.clear_caches()
+
+
+def _urlopen_for_blob(blob: bytes, requests_log: list):
+    def fake_urlopen(request, timeout=None):
+        rng = request.get_header("Range")
+        requests_log.append((request.get_method(), rng))
+        if rng and rng.startswith("bytes="):
+            spec = rng[6:]
+            start_s, _, end_s = spec.partition("-")
+            start = int(start_s)
+            end = int(end_s) if end_s else len(blob) - 1
+            end = min(end, len(blob) - 1)
+            chunk = blob[start:end + 1]
+            return _Response(
+                chunk,
+                status=206,
+                headers={"Content-Range": f"bytes {start}-{end}/{len(blob)}"},
+            )
+        return _Response(blob, status=200, headers={"Content-Length": str(len(blob))})
+
+    return fake_urlopen
+
+
+def test_try_serve_streams_encrypted_in_single_http_request(tmp_path, monkeypatch):
+    debrid_stream.clear_caches()
+    plain = bytes(i % 251 for i in range(400 * 1024))  # 400 KiB -> 7 bloques crypt
+    blob = _encrypt(plain, "test-pass")
+    requests_log = []
+
+    real_remote = debrid_stream.RemoteFile
+    config = _prepare_debrid(tmp_path, monkeypatch, blob)
+    monkeypatch.setattr(debrid_stream, "RemoteFile", real_remote)
+    monkeypatch.setattr("urllib.request.urlopen", _urlopen_for_blob(blob, requests_log))
+
+    resolution = _resolution("/mnt/remote/stream.mkv", len(plain))
+    handler = _Handler("bytes=1000-399999")
+    assert debrid_stream.try_serve(handler, config, resolution) is True
+    assert handler.status == 206
+    assert handler.wfile.getvalue() == plain[1000:400000]
+    # 1 petición para _probe (0-31) + 1 única petición continua para todo el rango.
+    assert len(requests_log) == 2
+    assert requests_log[0] == ("GET", "bytes=0-31")
+    debrid_stream.clear_caches()
+
+
+def test_try_serve_streams_plain_and_recovers_mid_stream_drop(tmp_path, monkeypatch):
+    debrid_stream.clear_caches()
+    blob = b"\x1a\x45\xdf\xa3" + bytes(i % 253 for i in range(300 * 1024))
+    requests_log = []
+    stream_calls = 0
+
+    class TruncatingResponse(_Response):
+        pass
+
+    def fake_urlopen(request, timeout=None):
+        nonlocal stream_calls
+        rng = request.get_header("Range")
+        requests_log.append(rng)
+        assert rng and rng.startswith("bytes=")
+        start_s, _, end_s = rng[6:].partition("-")
+        start = int(start_s)
+        end = min(int(end_s), len(blob) - 1)
+        if start == 0 and end == 31:
+            return _Response(
+                blob[:32],
+                status=206,
+                headers={"Content-Range": f"bytes 0-31/{len(blob)}"},
+            )
+        stream_calls += 1
+        if stream_calls == 1:
+            # Corta tras 100 KiB para verificar reconexión transparente tras cabeceras.
+            cut = min(end + 1, start + 100 * 1024)
+            return TruncatingResponse(
+                blob[start:cut],
+                status=206,
+                headers={"Content-Range": f"bytes {start}-{end}/{len(blob)}"},
+            )
+        return _Response(
+            blob[start:end + 1],
+            status=206,
+            headers={"Content-Range": f"bytes {start}-{end}/{len(blob)}"},
+        )
+
+    real_remote = debrid_stream.RemoteFile
+    config = _prepare_debrid(tmp_path, monkeypatch, blob)
+    monkeypatch.setattr(debrid_stream, "RemoteFile", real_remote)
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(debrid_stream.time, "sleep", lambda _s: None)
+
+    resolution = _resolution("/mnt/remote/plain-drop.mkv", len(blob))
+    handler = _Handler("bytes=0-")
+    assert debrid_stream.try_serve(handler, config, resolution) is True
+    assert handler.wfile.getvalue() == blob
+    assert stream_calls == 2
+    debrid_stream.clear_caches()

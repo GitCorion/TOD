@@ -4,6 +4,9 @@ import { esc, fmtBytes, fmtDate, fmtDuration, fmtEta, fmtInt, pct, debounce } fr
 import { healthStatus, jobLabel, jobState, qbitState, taskDef } from './labels.js';
 import { navigate, parseRoute, route, updateQuery } from './router.js';
 import { addSearchResult, submitAdd, uploadTorrent } from './views/add.js';
+import {
+  departmentLabel, openPersonMonitorModal, runInlinePeopleSearch, savePersonMonitorFromModal,
+} from './views/people.js';
 import { handleSettingsArrAction } from './views/settings_arr.js';
 import { handleArrViewAction, renderRichReleaseRow, runSeasonManualSearch } from './views/arr_actions.js';
 import { state, toggleSelection } from './store.js';
@@ -178,7 +181,7 @@ function setActivity(data) {
         latest.state === 'error' || (published === 0) ? 'warn' : 'ok',
         `<a class="btn btn-sm btn-ghost" href="#/jobs">Ver historial</a>`,
       );
-      if (['jobs', 'dashboard', 'downloads', 'title', 'series', 'collection', 'catalog', 'movies', 'shows', 'add', 'monitor', 'events'].includes(state.view) && $('#modal').classList.contains('hidden')) {
+      if (['jobs', 'dashboard', 'downloads', 'title', 'series', 'collection', 'people', 'person', 'catalog', 'movies', 'shows', 'add', 'monitor', 'events'].includes(state.view) && $('#modal').classList.contains('hidden')) {
         route();
       }
     }
@@ -271,6 +274,7 @@ const DESTINATIONS = [
   { label: 'Descargas', href: '#/downloads', hint: 'Actividad' },
   { label: 'Faltantes', href: '#/monitor', hint: 'Descargas' },
   { label: 'Calendario', href: '#/calendar', hint: 'Descargas' },
+  { label: 'Personas', href: '#/people', hint: 'Seguimiento' },
   { label: 'Tareas', href: '#/jobs', hint: 'Actividad' },
   { label: 'Eventos', href: '#/events', hint: 'Registros' },
   { label: 'Reproducción', href: '#/playback', hint: 'Depuración' },
@@ -308,7 +312,11 @@ function paletteItems(items) {
       mode = 'nav';
       group = '<div class="palette-group">Ir a</div>';
     }
-    if (!item.nav && mode !== 'catalog') {
+    if (!item.nav && item.kind === 'person' && mode !== 'people') {
+      mode = 'people';
+      group = '<div class="palette-group">Personas</div>';
+    }
+    if (!item.nav && item.kind !== 'person' && mode !== 'catalog') {
       mode = 'catalog';
       group = '<div class="palette-group">Biblioteca</div>';
     }
@@ -317,6 +325,21 @@ function paletteItems(items) {
         <span class="palette-icon" aria-hidden="true"><svg class="icon"><use href="#i-chevron"/></svg></span>
         <div class="info"><strong>${esc(item.label)}</strong><small>${esc(item.hint)}</small></div>
         <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+      </a>`;
+    }
+    if (item.kind === 'person') {
+      const target = `#/person/${item.tmdb_id || item.tmdb}`;
+      const thumbUrl = /^https?:\/\//i.test(item.poster_path || '')
+        ? item.poster_path
+        : `https://image.tmdb.org/t/p/w92${item.poster_path || ''}`;
+      const thumb = item.poster_path
+        ? `<img class="thumb" src="${esc(thumbUrl)}" alt="" loading="lazy">`
+        : `<span class="thumb placeholder">${esc(String(item.title || '?').slice(0, 1).toUpperCase())}</span>`;
+      const meta = `Persona · ${departmentLabel(item.department)}`;
+      return `${group}<a class="palette-item ${index === state.paletteIndex ? 'active' : ''}" href="${target}" data-palette-index="${index}">
+        ${thumb}
+        <div class="info"><strong>${esc(item.title || '—')}</strong><small>${esc(meta)}</small></div>
+        <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
       </a>`;
     }
     const target = item.kind === 'series'
@@ -356,7 +379,7 @@ async function searchPalette(text) {
   }
   try {
     const data = await api(`/api/search?q=${encodeURIComponent(query)}&limit=8`);
-    state.paletteItems = [...destinations, ...(data.items || [])];
+    state.paletteItems = [...destinations, ...(data.people || []), ...(data.items || [])];
     state.paletteIndex = 0;
     renderPalette();
   } catch (error) {
@@ -436,7 +459,8 @@ function openActivePaletteItem() {
   }
   closePalette();
   if (item.nav) { location.hash = item.href; return; }
-  if (item.kind === 'series') navigate('series', [item.tmdb]);
+  if (item.kind === 'person') navigate('person', [item.tmdb_id || item.tmdb]);
+  else if (item.kind === 'series') navigate('series', [item.tmdb]);
   else navigate('title', [item.id]);
 }
 
@@ -1207,6 +1231,17 @@ document.addEventListener('click', async (event) => {
       await route({ preserveScroll: true });
       return;
     }
+    if (action === 'quality-save') {
+      const values = {};
+      $$('[data-quality-field]').forEach((input) => {
+        values[input.dataset.qualityField] = input.type === 'checkbox' ? input.checked : input.value;
+      });
+      await apiPost('/api/quality', values);
+      state.settingsDirty = false;
+      toast('Filtro de calidad actualizado', 'ok');
+      await route({ preserveScroll: true });
+      return;
+    }
     if (action === 'seed-policy-save') {
       const tracker = element.dataset.tracker;
       const values = { tracker };
@@ -1942,6 +1977,130 @@ document.addEventListener('click', async (event) => {
       navigate('title', [element.dataset.id]);
       return;
     }
+    if (action === 'add-mode') {
+      const nextMode = element.dataset.mode === 'person' ? 'person' : '';
+      const q = String($('#addText')?.value || '').trim();
+      navigate('add', [], { mode: nextMode, q });
+      return;
+    }
+    if (action === 'person-filter') {
+      updateQuery({ [element.dataset.key]: element.dataset.value === 'all' ? '' : element.dataset.value }, { resetPage: false });
+      return;
+    }
+    if (action === 'person-monitor-open') {
+      const source = element.dataset.source;
+      let person = null;
+      let existing = null;
+      let meta = state.peopleMeta || {};
+      if (source === 'detail' && state.personDetail) {
+        person = state.personDetail.person;
+        existing = state.personDetail.monitored;
+      } else if (source === 'list') {
+        const rec = state.peopleList?.[Number(element.dataset.index)];
+        if (rec) {
+          person = rec;
+          existing = rec;
+        }
+      } else if (source === 'search') {
+        const rec = state.peopleSearchResults?.[Number(element.dataset.index)];
+        if (rec) {
+          person = rec;
+          existing = rec.monitor_record || null;
+        }
+      }
+      if (!person) return;
+      if (!meta.profiles) {
+        const peopleData = await api('/api/people').catch(() => ({}));
+        meta = {
+          profiles: peopleData.profiles || [],
+          root_folders: peopleData.root_folders || [],
+          tags: peopleData.tags || [],
+        };
+        state.peopleMeta = meta;
+      }
+      openPersonMonitorModal(person, existing, meta);
+      return;
+    }
+    if (action === 'person-monitor-save') {
+      element.disabled = true;
+      try {
+        await savePersonMonitorFromModal(element.dataset.tmdb);
+        refreshActivity();
+      } finally {
+        element.disabled = false;
+      }
+      return;
+    }
+    if (action === 'person-unmonitor') {
+      const name = element.dataset.name || 'esta persona';
+      const ok = await confirmModal({
+        title: 'Dejar de monitorizar',
+        message: `Se quitará a ${name} de Personas monitorizadas. Los títulos ya importados no se borran del catálogo.`,
+        confirm: 'Quitar',
+        danger: true,
+      });
+      if (!ok) return;
+      await apiPost(`/api/people/${element.dataset.tmdb}/unmonitor`, { delete: true });
+      toast(`${name} eliminada de seguimiento`, 'ok');
+      await route({ preserveScroll: true });
+      return;
+    }
+    if (action === 'person-sync') {
+      element.disabled = true;
+      try {
+        const res = await apiPost(`/api/people/${element.dataset.tmdb}/sync`, {});
+        toast(res.job_id ? `Sincronización en cola (#${res.job_id})` : 'Ya hay una sincronización en curso', 'ok');
+        refreshActivity();
+      } finally {
+        element.disabled = false;
+      }
+      return;
+    }
+    if (action === 'people-sync-all') {
+      element.disabled = true;
+      try {
+        const res = await apiPost('/api/people/sync', {});
+        toast(res.job_id ? `Sincronización global de personas en cola (#${res.job_id})` : 'Ya hay una sincronización en curso', 'ok');
+        refreshActivity();
+      } finally {
+        element.disabled = false;
+      }
+      return;
+    }
+    if (action === 'person-add-filtered') {
+      const tmdb = Number(element.dataset.tmdb || 0);
+      const media = element.dataset.media || 'both';
+      const role = element.dataset.role || 'all';
+      openModal(
+        'Añadir filmografía visible',
+        `<p class="muted" style="margin-top:0">Se añadirán las películas y series visibles según el filtro actual (hasta 80 títulos por lote).</p>`,
+        `<button class="btn btn-ghost" data-action="modal-close">Cancelar</button>
+         <button class="btn" data-action="person-add-filtered-run" data-tmdb="${tmdb}" data-media="${esc(media)}" data-role="${esc(role)}" data-mode="catalog">Añadir sin monitorizar</button>
+         <button class="btn btn-primary" data-action="person-add-filtered-run" data-tmdb="${tmdb}" data-media="${esc(media)}" data-role="${esc(role)}" data-mode="library">Añadir y monitorizar</button>`,
+        { slim: true },
+      );
+      return;
+    }
+    if (action === 'person-add-filtered-run') {
+      element.disabled = true;
+      try {
+        const res = await apiPost(`/api/people/${element.dataset.tmdb}/add`, {
+          media_scope: element.dataset.media || 'both',
+          role_scope: element.dataset.role || 'all',
+          action: element.dataset.mode === 'library' ? 'library' : 'catalog',
+        });
+        closeModal();
+        toast(
+          `${fmtInt(res.imported || 0)} añadidos, ${fmtInt(res.existing || 0)} ya estaban`
+          + (res.filtered?.length ? `, ${fmtInt(res.filtered.length)} filtrados por calidad` : ''),
+          res.errors?.length ? 'warn' : 'ok',
+        );
+        await route({ preserveScroll: true });
+      } finally {
+        element.disabled = false;
+      }
+      return;
+    }
   } catch (error) {
     toast(error.message, 'error');
   }
@@ -1974,6 +2133,10 @@ document.addEventListener('change', (event) => {
         route({ preserveScroll: true });
       }).catch((err) => toast(err.message, 'error'));
     }
+  } else if (target.dataset.change === 'person-select-filter') {
+    const key = target.dataset.key;
+    const val = target.value;
+    updateQuery({ [key]: (val === 'all' || val === 'both' || val === 'date') ? '' : val }, { resetPage: false });
   }
 });
 
@@ -2014,6 +2177,9 @@ document.addEventListener('submit', async (event) => {
   } else if (form.dataset.form === 'season-search') {
     const values = formValues(form);
     await runSeasonManualSearch(form.dataset.tmdb, form.dataset.season, values.query || '');
+  } else if (form.dataset.form === 'people-search') {
+    const q = String($('#peopleSearchInput')?.value || '').trim();
+    await runInlinePeopleSearch(q);
   }
 });
 

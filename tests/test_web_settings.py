@@ -522,3 +522,33 @@ def test_seed_policy_can_mark_tracker_public(tmp_path):
         server.shutdown()
         server.server_close()
         server.app.runner.stop()
+
+
+def test_quality_gate_read_and_write(tmp_path):
+    server, base = _server(tmp_path)
+    try:
+        status, payload = _request(base, "/api/quality")
+        assert status == 200
+        assert payload["enabled"] is True
+        assert payload["min_runtime_minutes"] == 30
+
+        status, payload = _request(
+            base,
+            "/api/quality",
+            method="POST",
+            body={
+                "enabled": True,
+                "min_runtime_minutes": 45,
+                "min_votes": 12,
+                "require_overview": False,
+            },
+            headers={"X-Catalogo": "web"},
+        )
+        assert status == 200
+        assert payload["min_runtime_minutes"] == 45
+        assert payload["min_votes"] == 12
+        assert payload["require_overview"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.app.runner.stop()

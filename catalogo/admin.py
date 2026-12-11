@@ -42,6 +42,7 @@ from .library_sync import sync_library, sync_movie_file, sync_series_files
 from .metadata import backfill as metadata_backfill
 from .mover import move_completed
 from .prune import prune_library
+from . import quality_gate
 from .prowlarr import ProwlarrClient, ProwlarrError
 from .qbit_limits import (
     DEFAULT_ONDEMAND_KBPS,
@@ -1021,6 +1022,11 @@ def add_movie(
     item = movie_item(raw)
     if item is None:
         raise JobError("TMDB no devolvió una película válida")
+    quality_gate.require(
+        item,
+        kind="movie",
+        rules=quality_gate.load(config.db_path),
+    )
     try:
         item["aliases"] = client.alternative_titles("movie", int(tmdb_id))
     except Exception:
@@ -1064,6 +1070,11 @@ def add_series(
     series = tv_item(raw)
     if series is None:
         raise JobError("TMDB no devolvió una serie válida")
+    quality_gate.require(
+        series,
+        kind="series",
+        rules=quality_gate.load(config.db_path),
+    )
     try:
         series["aliases"] = client.alternative_titles("series", int(tmdb_id))
     except Exception:
@@ -1873,6 +1884,26 @@ def job_prune(ctx: JobContext) -> dict[str, Any]:
         sonarr=sonarr,
         dry_run=not _bool(ctx.params.get("execute"), False),
     )
+
+
+def job_quality_prune(ctx: JobContext) -> dict[str, Any]:
+    from .quality_prune import prune as prune_low_quality
+
+    dry_run = not _bool(ctx.params.get("execute"), False)
+    ctx.report(
+        "analizando títulos sin fuente de baja calidad"
+        if dry_run
+        else "borrando títulos sin fuente de baja calidad",
+        progress=0.15,
+    )
+    report = prune_low_quality(
+        str(ctx.config.db_path),
+        ctx.config,
+        dry_run=dry_run,
+        limit=_int(ctx.params.get("limit"), 0),
+    )
+    ctx.report("filtro de calidad aplicado", progress=0.95)
+    return report
 
 
 def job_library(ctx: JobContext) -> dict[str, Any]:
@@ -2784,6 +2815,20 @@ def job_import_lists(ctx: JobContext) -> dict[str, Any]:
     return report
 
 
+def job_people_sync(ctx: JobContext) -> dict[str, Any]:
+    from . import ondemand, people
+
+    tmdb_id = _int(ctx.params.get("tmdb_id"), 0)
+    ctx.report("sincronizando personas monitorizadas", progress=0.05)
+    if tmdb_id > 0:
+        report = people.sync_person(ctx.config.db_path, ctx.config, tmdb_id, ctx=ctx)
+    else:
+        report = people.sync_all_monitored_people(ctx.config.db_path, ctx.config, ctx=ctx)
+    ondemand.invalidate_caches()
+    ctx.report("personas actualizadas", progress=0.98)
+    return report
+
+
 def job_attention(ctx: JobContext) -> dict[str, Any]:
     ctx.report("comprobando integraciones", progress=0.1)
     report = attention_run_checks(str(ctx.config.db_path), ctx.config)
@@ -2813,6 +2858,7 @@ JOB_HANDLERS = {
     "repair": job_repair,
     "seeding": job_seeding,
     "prune-library": job_prune,
+    "quality-prune": job_quality_prune,
     "sync-library": job_library,
     "arr-mirror": job_arr_mirror,
     "arr-sync-item": job_arr_sync_item,
@@ -2827,5 +2873,6 @@ JOB_HANDLERS = {
     "bridge": job_bridge,
     "restore-strm": job_restore_strm,
     "import-list-sync": job_import_lists,
+    "people-sync": job_people_sync,
     "trailarr-sync": job_trailarr_sync,
 }

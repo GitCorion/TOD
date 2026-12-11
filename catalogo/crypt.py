@@ -137,6 +137,16 @@ class CryptReader:
         value = (self._nonce + index) % (1 << (NONCE_SIZE * 8))
         return value.to_bytes(NONCE_SIZE, "little")
 
+    def decrypt_block(self, index: int, chunk: bytes) -> bytes:
+        """Descifra un único bloque ``rclone crypt`` ya leído."""
+        try:
+            return self._box.decrypt(chunk, self._nonce_for(index))
+        except Exception as exc:
+            raise CryptError(
+                "no se pudo descifrar el bloque "
+                f"{index}: ¿contraseña o sal incorrectas?"
+            ) from exc
+
     def _decrypt_span(self, first: int, last: int) -> dict[int, bytes]:
         """Descifra un tramo contiguo de bloques con una sola petición."""
         offset = HEADER_SIZE + first * BLOCK_ENC
@@ -149,15 +159,7 @@ class CryptReader:
             length = min(BLOCK_SIZE, self.size - index * BLOCK_SIZE)
             chunk = payload[position:position + length + MAC_SIZE]
             position += length + MAC_SIZE
-            try:
-                blocks[index] = self._box.decrypt(
-                    chunk, self._nonce_for(index)
-                )
-            except Exception as exc:
-                raise CryptError(
-                    "no se pudo descifrar el bloque "
-                    f"{index}: ¿contraseña o sal incorrectas?"
-                ) from exc
+            blocks[index] = self.decrypt_block(index, chunk)
         return blocks
 
     def _read_block(self, index: int) -> bytes:

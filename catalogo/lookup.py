@@ -75,9 +75,7 @@ def lookup_strm(
         text = resolved.read_text(encoding="utf-8").strip()
     except OSError:
         return {"is_catalog": False, "reason": "no_legible"}
-    key, release_id = strm_identity(
-        db_path, resolved, path_map=direct_path_map(db_path)
-    )
+    key, release_id = strm_identity(db_path, resolved)
     key = (key or "").strip()
     if not key:
         return {"is_catalog": False, "reason": "sin_key"}

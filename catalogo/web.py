@@ -47,6 +47,7 @@ from . import (
     api_library,
     api_monitor,
     api_ondemand,
+    api_people,
     api_playback,
     api_preferences,
     api_releases,
@@ -806,6 +807,20 @@ class Handler(PlaybackHandler):
                 return self._json(status_code, payload, head=head)
             raise WebError(404, "no encontrado")
 
+        if parts and parts[0] == "people":
+            result = api_people.handle(
+                app,
+                parts,
+                params,
+                body,
+                client_ip=self.client_address[0],
+                mutate=mutate,
+            )
+            if result is not None:
+                status_code, payload = result
+                return self._json(status_code, payload, head=head)
+            raise WebError(404, "no encontrado")
+
         if parts and parts[0] == "intake":
             result = api_intake.handle(
                 app,
@@ -878,7 +893,7 @@ class Handler(PlaybackHandler):
                 return self._json(status_code, payload, head=head)
             raise WebError(404, "no encontrado")
 
-        if parts and parts[0] in ("language", "seed", "search-fallback", "profiles", "custom-formats", "restrictions", "naming", "root-folders", "tags", "media-tags", "custom-filters", "import-lists"):
+        if parts and parts[0] in ("language", "seed", "search-fallback", "quality", "profiles", "custom-formats", "restrictions", "naming", "root-folders", "tags", "media-tags", "custom-filters", "import-lists"):
             result = api_preferences.handle(
                 app,
                 parts,

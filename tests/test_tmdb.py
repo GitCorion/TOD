@@ -32,6 +32,8 @@ def test_movie_item_normalizes_spanish_title_and_original():
         "poster_path": None,
         "backdrop_path": None,
         "vote_average": None,
+        "vote_count": 0,
+        "runtime_seconds": None,
     }
 
 

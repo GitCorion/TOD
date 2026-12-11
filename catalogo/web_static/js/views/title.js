@@ -4,6 +4,7 @@ import { eventLabel, healthStatus, originLabel, WATCH } from '../labels.js';
 import { state } from '../store.js';
 import { $, backdropUrl, badge, bar, empty, icon, poster, setActiveNav, setHeader, status } from '../ui.js';
 import { renderRichReleaseRow } from './arr_actions.js';
+import { loadTitleCredits } from './people.js';
 
 function releaseRow(release, showProgress = false) {
   return renderRichReleaseRow(release, { showProgress, showTrackerLink: true });
@@ -351,5 +352,10 @@ export async function renderTitle({ params, query, signal }) {
       </div>
       ${showAside ? `<aside class="title-aside" aria-label="Detalles del título">${aside}</aside>` : ''}
     </div>
+
+    <section class="panel section hidden" id="creditsSection"></section>
   `;
+  if (item.tmdb) {
+    loadTitleCredits(item.kind === 'series' ? 'series' : 'movie', item.tmdb, signal);
+  }
 }

@@ -22,6 +22,16 @@ class FakeTmdb:
             ],
         }
 
+    def collection_details(self, cid):
+        return {
+            "id": int(cid),
+            "name": "Saga de prueba",
+            "parts": [
+                {"id": 550, "title": "Pelicula"},
+                {"id": 551, "title": "Secuela"},
+            ],
+        }
+
     def movie_details(self, tmdb):
         if int(tmdb) == 404:
             raise RuntimeError("TMDB 404")
@@ -32,6 +42,10 @@ class FakeTmdb:
             "release_date": "2024-03-01",
             "poster_path": f"/m{tmdb}.jpg",
             "popularity": 10,
+            "overview": f"Sinopsis de la película {tmdb}",
+            "vote_average": 7.2,
+            "vote_count": 120,
+            "runtime": 105,
         }
 
     def tv_details(self, tmdb):
@@ -42,6 +56,9 @@ class FakeTmdb:
             "first_air_date": "2020-01-01",
             "poster_path": f"/s{tmdb}.jpg",
             "popularity": 8,
+            "overview": f"Sinopsis de la serie {tmdb}",
+            "vote_average": 7.5,
+            "vote_count": 90,
             "seasons": [
                 {"season_number": 1, "episode_count": 2},
                 {"season_number": 2, "episode_count": 1},
@@ -110,6 +127,29 @@ def test_parse_tmdb_list_url():
     assert len(entries) == 1
     assert entries[0].kind == "list"
     assert entries[0].list_id == 42936
+
+
+def test_parse_tmdb_collection_url():
+    entries = intake.parse_entries(
+        "https://www.themoviedb.org/collection/86311?language=es"
+    )
+    assert len(entries) == 1
+    assert entries[0].kind == "collection"
+    assert entries[0].list_id == 86311
+
+
+def test_preflight_expands_collection_into_movies(tmp_path):
+    db = seed_db(tmp_path)
+    config = config_for(db)
+    result = intake.preflight(
+        config,
+        "https://www.themoviedb.org/collection/86311",
+        client=FakeTmdb(),
+    )
+    assert result["summary"]["total"] == 2
+    assert result["summary"]["ready"] == 2
+    assert [item["kind"] for item in result["items"]] == ["movie", "movie"]
+    assert [item["tmdb"] for item in result["items"]] == [550, 551]
 
 
 def test_generic_url_reason_is_clear():

@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import closing
 from typing import Any
 
-from . import admin, ondemand, strm_inventory
+from . import admin, ondemand, people, strm_inventory
 from .db import connect
 from .errors import WebError
 
@@ -25,6 +25,14 @@ def handle(
     db = app.db_path
     if len(parts) == 2 and parts[1] == "search":
         kind = params.get("kind") or "movie"
+        if kind == "person":
+            result = people.search_people(
+                db,
+                app.config,
+                params.get("q") or "",
+                page=_int(params.get("page"), 1),
+            )
+            return 200, result
         result = admin.tmdb_search(
             app.config,
             params.get("q") or "",
@@ -78,4 +86,13 @@ def handle(
             app.config, _int(parts[2], 0), _int(parts[3], 0)
         )
         return 200, result
+    if len(parts) == 4 and parts[1] == "credits":
+        kind = "series" if parts[2] == "series" else "movie"
+        tmdb_id = _int(parts[3], 0)
+        if tmdb_id <= 0:
+            raise WebError(400, "tmdb inválido")
+        try:
+            return 200, people.title_credits(app.config, kind, tmdb_id)
+        except Exception as exc:
+            return 200, {"kind": kind, "tmdb": tmdb_id, "crew": [], "cast": [], "error": str(exc)[:160]}
     return None

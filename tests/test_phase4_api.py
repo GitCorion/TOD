@@ -188,14 +188,77 @@ def test_import_list_crud_and_run_with_mock(env):
             return {
                 "id": cid,
                 "parts": [
-                    {"id": 603, "title": "Matrix", "release_date": "1999-03-30", "popularity": 90},
-                    {"id": 604, "title": "Matrix Reloaded", "release_date": "2003-05-15", "popularity": 70},
+                    {"id": 603, "title": "Matrix", "release_date": "1999-03-30", "popularity": 90,
+                     "overview": "Sinopsis", "vote_count": 5000, "vote_average": 8.2},
+                    {"id": 604, "title": "Matrix Reloaded", "release_date": "2003-05-15", "popularity": 70,
+                     "overview": "Sinopsis", "vote_count": 4000, "vote_average": 7.1},
                 ],
             }
 
     res = lists.run_import_list(db, cfg, il["id"], tmdb_client=FakeTmdb())
     assert res["movies_found"] == 2
     assert res["inserted_movies"] == 2
+    assert lists.delete_import_list(db, il["id"])
+
+
+def test_import_list_accepts_tmdb_url(env):
+    db, _ = env
+    il = lists.save_import_list(db, {
+        "name": "Lista con URL",
+        "kind": "tmdb_list",
+        "source_ref": "https://www.themoviedb.org/list/10?language=es",
+        "media_kind": "movie",
+    })
+    assert il["kind"] == "tmdb_list"
+    assert il["source_ref"] == "10"
+
+    col = lists.save_import_list(db, {
+        "name": "Coleccion con URL",
+        "kind": "tmdb_list",
+        "source_ref": "https://www.themoviedb.org/es/collection/86311",
+        "media_kind": "movie",
+    })
+    assert col["kind"] == "tmdb_collection"
+    assert col["source_ref"] == "86311"
+
+    assert lists.delete_import_list(db, il["id"])
+    assert lists.delete_import_list(db, col["id"])
+
+
+def test_import_list_reads_all_pages(env):
+    db, cfg = env
+    il = lists.save_import_list(db, {
+        "name": "Lista paginada",
+        "kind": "tmdb_list",
+        "source_ref": "99",
+        "media_kind": "movie",
+    })
+
+    class FakeTmdb:
+        def list_details(self, list_id, *, page=1):
+            pages = {
+                1: {
+                    "items": [
+                        {"id": 9001, "title": "Uno", "media_type": "movie",
+                         "overview": "Sinopsis", "vote_count": 100, "vote_average": 7.0},
+                        {"id": 9002, "title": "Dos", "media_type": "movie",
+                         "overview": "Sinopsis", "vote_count": 100, "vote_average": 7.0},
+                    ],
+                    "total_pages": 2,
+                },
+                2: {
+                    "items": [
+                        {"id": 9003, "title": "Tres", "media_type": "movie",
+                         "overview": "Sinopsis", "vote_count": 100, "vote_average": 7.0},
+                    ],
+                    "total_pages": 2,
+                },
+            }
+            return pages[page]
+
+    res = lists.run_import_list(db, cfg, il["id"], tmdb_client=FakeTmdb())
+    assert res["movies_found"] == 3
+    assert res["inserted_movies"] == 3
     assert lists.delete_import_list(db, il["id"])
 
 

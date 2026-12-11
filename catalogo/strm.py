@@ -220,10 +220,8 @@ def direct_path_map(
             if not raw:
                 continue
             result[str(raw)] = identity
-            try:
-                result[str(Path(raw).resolve(strict=False))] = identity
-            except (OSError, RuntimeError):
-                pass
+            normalized = os.path.normpath(os.path.expanduser(str(raw)))
+            result.setdefault(normalized, identity)
     return result
 
 
@@ -256,13 +254,8 @@ def strm_identity(
         return key, release_id
     if path_map is None:
         path_map = direct_path_map(db_path)
-    raw = Path(text).expanduser()
-    identity = path_map.get(str(raw))
-    if identity is None:
-        try:
-            identity = path_map.get(str(raw.resolve(strict=False)))
-        except (OSError, RuntimeError):
-            identity = None
+    expanded = os.path.expanduser(text)
+    identity = path_map.get(expanded) or path_map.get(os.path.normpath(expanded))
     return identity or (None, None)
 
 

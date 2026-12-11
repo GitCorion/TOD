@@ -66,6 +66,12 @@ def movie_item(result: dict) -> dict | None:
         "poster_path": (result.get("poster_path") or "").strip() or None,
         "backdrop_path": (result.get("backdrop_path") or "").strip() or None,
         "vote_average": float(result.get("vote_average") or 0) or None,
+        "vote_count": int(result.get("vote_count") or 0),
+        "runtime_seconds": (
+            int(result.get("runtime") or 0) * 60
+            if int(result.get("runtime") or 0) > 0
+            else None
+        ),
     }
 
 
@@ -94,6 +100,7 @@ def tv_item(result: dict) -> dict | None:
         "poster_path": (result.get("poster_path") or "").strip() or None,
         "backdrop_path": (result.get("backdrop_path") or "").strip() or None,
         "vote_average": float(result.get("vote_average") or 0) or None,
+        "vote_count": int(result.get("vote_count") or 0),
     }
 
 
@@ -117,6 +124,119 @@ def episode_items(season_number: int, payload: dict) -> list[dict]:
             }
         )
     return episodes
+
+
+def person_item(result: dict) -> dict | None:
+    """Normaliza un resultado de persona de TMDB."""
+    try:
+        tmdb_id = int(result.get("id") or 0)
+    except (TypeError, ValueError):
+        tmdb_id = 0
+    name = (result.get("name") or result.get("original_name") or "").strip()
+    if not tmdb_id or not name:
+        return None
+    known_for: list[dict] = []
+    for entry in result.get("known_for") or []:
+        if not isinstance(entry, dict):
+            continue
+        media_type = entry.get("media_type")
+        if media_type == "tv":
+            item = tv_item(entry)
+        else:
+            item = movie_item(entry)
+        if item:
+            known_for.append(
+                {
+                    "kind": item["kind"],
+                    "tmdb": item["tmdb"],
+                    "title": item["title"],
+                    "year": item["year"],
+                    "poster_path": item["poster_path"],
+                }
+            )
+    return {
+        "kind": "person",
+        "tmdb": tmdb_id,
+        "tmdb_id": tmdb_id,
+        "name": name,
+        "original_name": (result.get("original_name") or name).strip(),
+        "profile_path": (result.get("profile_path") or "").strip() or None,
+        "known_for_department": (
+            result.get("known_for_department") or ""
+        ).strip()
+        or None,
+        "popularity": float(result.get("popularity") or 0),
+        "gender": int(result.get("gender") or 0),
+        "biography": (result.get("biography") or "").strip() or None,
+        "birthday": (result.get("birthday") or "").strip() or None,
+        "deathday": (result.get("deathday") or "").strip() or None,
+        "place_of_birth": (result.get("place_of_birth") or "").strip() or None,
+        "known_for": known_for,
+    }
+
+
+def person_credit_items(payload: dict) -> list[dict]:
+    """Normaliza y deduplica créditos combinados (`cast` y `crew`) de una persona."""
+    by_key: dict[tuple[str, int], dict] = {}
+
+    def _merge(raw: dict, *, role_kind: str) -> None:
+        media_type = raw.get("media_type")
+        if media_type not in ("movie", "tv"):
+            media_type = "tv" if raw.get("first_air_date") or raw.get("name") else "movie"
+        item = tv_item(raw) if media_type == "tv" else movie_item(raw)
+        if item is None:
+            return
+        key = (item["kind"], int(item["tmdb"]))
+        entry = by_key.get(key)
+        if entry is None:
+            raw_genres = [
+                int(g) for g in (raw.get("genre_ids") or []) if str(g).isdigit()
+            ]
+            entry = {
+                **item,
+                "genre_ids": raw_genres,
+                "cast_roles": [],
+                "crew_jobs": [],
+                "departments": [],
+                "episode_count": int(raw.get("episode_count") or 0) or None,
+            }
+            by_key[key] = entry
+        if role_kind == "cast":
+            char = (raw.get("character") or "").strip() or "Reparto"
+            if char not in entry["cast_roles"]:
+                entry["cast_roles"].append(char)
+        else:
+            job = (raw.get("job") or "").strip()
+            dept = (raw.get("department") or "").strip()
+            if job and job not in entry["crew_jobs"]:
+                entry["crew_jobs"].append(job)
+            if dept and dept not in entry["departments"]:
+                entry["departments"].append(dept)
+        if not entry.get("episode_count") and raw.get("episode_count"):
+            entry["episode_count"] = int(raw.get("episode_count") or 0) or None
+
+    for raw in payload.get("cast") or []:
+        if isinstance(raw, dict):
+            _merge(raw, role_kind="cast")
+    for raw in payload.get("crew") or []:
+        if isinstance(raw, dict):
+            _merge(raw, role_kind="crew")
+
+    items: list[dict] = []
+    for entry in by_key.values():
+        roles = list(entry["cast_roles"])
+        for job in entry["crew_jobs"]:
+            if job not in roles:
+                roles.append(job)
+        entry["roles"] = roles
+        entry["is_cast"] = bool(entry["cast_roles"])
+        entry["is_crew"] = bool(entry["crew_jobs"] or entry["departments"])
+        entry["is_director"] = any(
+            job.lower() in ("director", "creator", "series director")
+            for job in entry["crew_jobs"]
+        )
+        items.append(entry)
+    return items
 
 
 class TmdbClient:
@@ -225,6 +345,34 @@ class TmdbClient:
 
     def season_details(self, tmdb_id: int, season: int) -> dict:
         return self._get(f"tv/{int(tmdb_id)}/season/{int(season)}")
+
+    def search_person(self, query: str, *, page: int = 1) -> dict:
+        return self._get(
+            "search/person",
+            query=query,
+            page=page,
+            include_adult="false",
+        )
+
+    def popular_people(self, *, page: int = 1) -> dict:
+        return self._get("person/popular", page=page)
+
+    def person_details(
+        self, person_id: int, *, with_credits: bool = False
+    ) -> dict:
+        params: dict[str, object] = {}
+        if with_credits:
+            params["append_to_response"] = "combined_credits"
+        return self._get(f"person/{int(person_id)}", **params)
+
+    def person_combined_credits(self, person_id: int) -> dict:
+        return self._get(f"person/{int(person_id)}/combined_credits")
+
+    def movie_credits(self, tmdb_id: int) -> dict:
+        return self._get(f"movie/{int(tmdb_id)}/credits")
+
+    def tv_credits(self, tmdb_id: int) -> dict:
+        return self._get(f"tv/{int(tmdb_id)}/credits")
 
     def alternative_titles(self, kind: str, tmdb_id: int) -> list[str]:
         path = (

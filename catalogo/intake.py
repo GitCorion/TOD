@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import admin, jobs
+from . import admin, jobs, quality_gate
 from .config import Config
 from .db import connect
 from .title_sync import upsert_episodes
@@ -38,6 +38,12 @@ CACHE_TTL = 600.0
 
 _TMDB_LIST = re.compile(
     r"themoviedb\.org/(?:[a-z]{2}(?:-[a-z]{2})?/)?list/(\d+)", re.I
+)
+_TMDB_PERSON = re.compile(
+    r"themoviedb\.org/(?:[a-z]{2}(?:-[a-z]{2})?/)?person/(\d+)", re.I
+)
+_TMDB_COLLECTION = re.compile(
+    r"themoviedb\.org/(?:[a-z]{2}(?:-[a-z]{2})?/)?collection/(\d+)", re.I
 )
 _TMDB_MOVIE = re.compile(
     r"themoviedb\.org/(?:[a-z]{2}(?:-[a-z]{2})?/)?movie/(\d+)", re.I
@@ -196,6 +202,17 @@ def _parse_line(line: str, *, default_kind: str) -> Entry:
     if match:
         return Entry(raw=raw, kind="list", list_id=int(match.group(1)))
 
+    match = _TMDB_PERSON.search(raw)
+    if match:
+        return Entry(
+            raw=raw,
+            reason="Para personas, abre su ficha desde el buscador de Personas en Añadir",
+        )
+
+    match = _TMDB_COLLECTION.search(raw)
+    if match:
+        return Entry(raw=raw, kind="collection", list_id=int(match.group(1)))
+
     match = _TMDB_MOVIE.search(raw)
     if match:
         return Entry(raw=raw, kind="movie", tmdb=int(match.group(1)))
@@ -253,7 +270,7 @@ def _parse_line(line: str, *, default_kind: str) -> Entry:
     if raw.lower().startswith(("http://", "https://")):
         return Entry(
             raw=raw,
-            reason="No se reconoce este enlace. Usa una URL de película, serie o lista de TMDB",
+            reason="No se reconoce este enlace. Usa una URL de película, serie, colección o lista de TMDB",
         )
     return Entry(raw=raw, reason="No se reconoce como ID, clave o URL de TMDB")
 
@@ -296,6 +313,39 @@ def _expand_entries(
     truncated = False
 
     for entry in entries:
+        if entry.kind == "collection" and entry.list_id:
+            try:
+                col = client.collection_details(int(entry.list_id))
+            except Exception as exc:
+                expanded.append(
+                    Entry(
+                        raw=entry.raw,
+                        reason=f"No se pudo leer la colección: {str(exc)[:180]}",
+                    )
+                )
+                continue
+            name = str(col.get("name") or f"Colección {entry.list_id}").strip()
+            names.append(name)
+            for part in col.get("parts") or []:
+                if len(expanded) >= MAX_LINES:
+                    truncated = True
+                    break
+                try:
+                    tmdb = int(part.get("id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if not tmdb:
+                    continue
+                expanded.append(
+                    Entry(
+                        raw=f"https://www.themoviedb.org/movie/{tmdb}",
+                        kind="movie",
+                        tmdb=tmdb,
+                    )
+                )
+            if truncated:
+                break
+            continue
         if entry.kind != "list" or not entry.list_id:
             expanded.append(entry)
             continue
@@ -435,6 +485,7 @@ def _resolve(
     movie_cache: dict[int, Any],
     series_cache: dict[int, Any],
     season_cache: dict[tuple[int, int], Any],
+    rules: quality_gate.Rules | None = None,
 ) -> dict[str, Any]:
     if entry.kind == "unknown" or not entry.tmdb:
         return {
@@ -452,6 +503,17 @@ def _resolve(
                 series_cache[entry.tmdb] = series
         except Exception as exc:
             return {"state": "error", "reason": str(exc)[:200]}
+        decision = quality_gate.evaluate(series, kind="series", rules=rules)
+        if not decision.allowed:
+            return {
+                "state": "unknown",
+                "reason": quality_gate.rejection_message(
+                    str(series.get("title") or entry.raw), decision, rules
+                ),
+                "title": series.get("title"),
+                "year": series.get("year"),
+                "poster_path": series.get("poster_path"),
+            }
         return {
             "state": "needs_range",
             "reason": "Elige una temporada o un episodio para importar",
@@ -478,6 +540,17 @@ def _resolve(
             return {"state": "error", "reason": str(exc)[:200]}
         if item is None:
             return {"state": "unknown", "reason": "TMDB no devolvió una película"}
+        decision = quality_gate.evaluate(item, kind="movie", rules=rules)
+        if not decision.allowed:
+            return {
+                "state": "unknown",
+                "reason": quality_gate.rejection_message(
+                    str(item.get("title") or entry.raw), decision, rules
+                ),
+                "title": item.get("title"),
+                "year": item.get("year"),
+                "poster_path": item.get("poster_path"),
+            }
         return {
             "state": "ready",
             "title": item.get("title"),
@@ -499,6 +572,18 @@ def _resolve(
         episodes = episode_items(int(entry.season or 0), payload)
     except Exception as exc:
         return {"state": "error", "reason": str(exc)[:200]}
+
+    decision = quality_gate.evaluate(series, kind="series", rules=rules)
+    if not decision.allowed:
+        return {
+            "state": "unknown",
+            "reason": quality_gate.rejection_message(
+                str(series.get("title") or entry.raw), decision, rules
+            ),
+            "title": series.get("title"),
+            "year": series.get("year"),
+            "poster_path": series.get("poster_path"),
+        }
 
     if entry.episode:
         found = next(
@@ -580,6 +665,7 @@ def preflight(
     movie_cache: dict[int, Any] = {}
     series_cache: dict[int, Any] = {}
     season_cache: dict[tuple[int, int], Any] = {}
+    rules = quality_gate.load(config.db_path)
 
     rows: list[dict[str, Any]] = []
     for entry in entries:
@@ -626,6 +712,7 @@ def preflight(
             movie_cache=movie_cache,
             series_cache=series_cache,
             season_cache=season_cache,
+            rules=rules,
         )
         if cached is None and resolved.get("state") in ("ready", "needs_range"):
             _cache_put(config, entry, resolved)
@@ -764,6 +851,11 @@ def _add_entry(
         if series is None:
             series = _series_meta(client, tmdb)
             series_cache[tmdb] = series
+        quality_gate.require(
+            series,
+            kind="series",
+            rules=quality_gate.load(config.db_path),
+        )
         payload = season_cache.get((tmdb, season))
         if payload is None:
             payload = _season_payload(client, tmdb, season)
@@ -1024,6 +1116,9 @@ def _run_batch(
                 ):
                     state = "duplicate"
                     detail = "Ya estaba en el catálogo"
+        except quality_gate.QualityRejected as exc:
+            state = "unknown"
+            detail = str(exc)[:240]
         except Exception as exc:
             state = "error"
             detail = str(exc)[:240]

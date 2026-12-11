@@ -228,12 +228,13 @@ function diskLine(item, key) {
 }
 
 export async function renderSettings({ signal, query } = {}) {
-  const [data, schedule, attention, seed, searchFallback, language, system, indexers, setupData, arrData] = await Promise.all([
+  const [data, schedule, attention, seed, searchFallback, qualityGate, language, system, indexers, setupData, arrData] = await Promise.all([
     api('/api/settings', { signal }),
     api('/api/scheduler', { signal }),
     api('/api/attention', { signal }).catch(() => null),
     api('/api/seed', { signal }).catch(() => null),
     api('/api/search-fallback', { signal }).catch(() => null),
+    api('/api/quality', { signal }).catch(() => null),
     api('/api/language', { signal }).catch(() => null),
     api('/api/system', { signal }).catch(() => null),
     api('/api/indexers', { signal }).catch(() => ({ items: [] })),
@@ -525,6 +526,38 @@ export async function renderSettings({ signal, query } = {}) {
       </div>
     </div>
 
+    <div class="panel section" id="settings-quality">
+      <div class="panel-head">
+        <h2>Filtro de calidad del catálogo</h2>
+        <span class="right tiny faint">altas nuevas</span>
+      </div>
+      <div class="panel-body">
+        <label class="inline check">
+          <input type="checkbox" data-quality-field="enabled" ${qualityGate?.enabled !== false ? 'checked' : ''}>
+          No añadir títulos que no superen el mínimo de calidad
+        </label>
+        <div class="form-grid" style="margin-top:10px">
+          <label class="field"><span>Duración mínima de película (min)</span>
+            <input class="input" type="number" min="0" max="600" step="1" data-quality-field="min_runtime_minutes" value="${esc(qualityGate?.min_runtime_minutes ?? 30)}">
+          </label>
+          <label class="field"><span>Valoraciones mínimas en TMDB</span>
+            <input class="input" type="number" min="0" max="1000000" step="1" data-quality-field="min_votes" value="${esc(qualityGate?.min_votes ?? 5)}">
+          </label>
+        </div>
+        <label class="inline check" style="margin-top:2px">
+          <input type="checkbox" data-quality-field="require_overview" ${qualityGate?.require_overview !== false ? 'checked' : ''}>
+          Exigir sinopsis en TMDB
+        </label>
+        <p class="muted tiny" style="margin:10px 0 0">
+          Se aplica al importar personas, listas, RSS y al añadir desde
+          TMDB. Los estrenos futuros pasan siempre: aún no pueden tener
+          valoraciones. Para limpiar lo que ya está en el catálogo usa la
+          tarea «Limpiar títulos sin calidad» en Tareas.
+        </p>
+        <button class="btn btn-sm btn-primary" data-action="quality-save">Guardar filtro de calidad</button>
+      </div>
+    </div>
+
     ${renderArrSection('medios', arrData)}
     ${renderArrSection('listas', arrData)}
 
@@ -600,7 +633,7 @@ export async function renderSettings({ signal, query } = {}) {
   if (!state.settingsDirtyHandler) {
     state.settingsDirtyHandler = (event) => {
       if (state.view !== 'settings') return;
-      if (!event.target.closest('[data-setting], [data-task], [data-seed-field], [data-seed-tracker], [data-search-field], [data-language]')) return;
+      if (!event.target.closest('[data-setting], [data-task], [data-seed-field], [data-seed-tracker], [data-search-field], [data-quality-field], [data-language]')) return;
       state.settingsDirty = true;
       $('#settingsDirty')?.classList.remove('hidden');
     };

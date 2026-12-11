@@ -35,6 +35,10 @@ class FakeTmdb:
             "original_title": "Test Movie",
             "release_date": "2020-01-01",
             "popularity": 1.0,
+            "overview": "Sinopsis de Test Movie",
+            "vote_average": 7.0,
+            "vote_count": 100,
+            "runtime": 95,
         }
 
     def tv_details(self, tmdb_id):
@@ -44,6 +48,9 @@ class FakeTmdb:
             "original_name": "Test Show",
             "first_air_date": "2021-01-01",
             "popularity": 1.0,
+            "overview": "Sinopsis de Test Show",
+            "vote_average": 7.5,
+            "vote_count": 80,
         }
 
     def search_movie(self, query, *, year=None, page=1):

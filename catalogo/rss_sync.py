@@ -18,6 +18,7 @@ from .bulk_sync import (
 )
 from .db import connect
 from .importer import norm_title
+from . import quality_gate
 from .public_sync import year_of
 from .release_parse import parse_episode
 from .title_sync import upsert_episodes, upsert_movies
@@ -225,6 +226,7 @@ def sync_rss(
     seen: set[tuple[str, str]] = set()
     movie_cache: dict[int, dict | None] = {}
     series_cache: dict[int, dict | None] = {}
+    rules = quality_gate.load(db_path)
     with closing(connect(db_path)) as conn:
         blocked_trackers = {
             str(r["tracker"])
@@ -325,6 +327,17 @@ def sync_rss(
                         {"title": result.get("title"), "reason": "sin_tmdb"}
                     )
                     continue
+                decision = quality_gate.evaluate(
+                    series, kind="series", rules=rules
+                )
+                if not decision.allowed:
+                    report["skipped"].append(
+                        {
+                            "title": series.get("title") or result.get("title"),
+                            "reason": quality_gate.short_reason(decision, rules),
+                        }
+                    )
+                    continue
                 if not dry_run:
                     upsert = upsert_episodes(
                         db_path,
@@ -408,6 +421,17 @@ def sync_rss(
                 if movie is None:
                     report["skipped"].append(
                         {"title": result.get("title"), "reason": "sin_tmdb"}
+                    )
+                    continue
+                decision = quality_gate.evaluate(
+                    movie, kind="movie", rules=rules
+                )
+                if not decision.allowed:
+                    report["skipped"].append(
+                        {
+                            "title": movie.get("title") or result.get("title"),
+                            "reason": quality_gate.short_reason(decision, rules),
+                        }
                     )
                     continue
                 if not dry_run:

@@ -94,6 +94,8 @@ def upsert_movies(
                         backdrop_path = COALESCE(?, backdrop_path),
                         overview = COALESCE(?, overview),
                         vote_average = COALESCE(?, vote_average),
+                        vote_count = COALESCE(?, vote_count),
+                        runtime_seconds = COALESCE(?, runtime_seconds),
                         external_source = COALESCE(external_source, ?),
                         origin = COALESCE(origin, ?),
                         origin_at = COALESCE(origin_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -113,6 +115,8 @@ def upsert_movies(
                         item.get("backdrop_path"),
                         item.get("overview"),
                         item.get("vote_average"),
+                        item.get("vote_count"),
+                        item.get("runtime_seconds"),
                         source,
                         origin,
                         int(existing["id"]),
@@ -127,8 +131,9 @@ def upsert_movies(
                         original_title, original_language, original_country,
                         aliases, popularity,
                         poster_path, backdrop_path, overview, vote_average,
+                        vote_count, runtime_seconds,
                         external_source, origin, origin_at
-                    ) VALUES(?, 'movie', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ) VALUES(?, 'movie', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                              strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
                     """,
                     (
@@ -146,6 +151,8 @@ def upsert_movies(
                         item.get("backdrop_path"),
                         item.get("overview"),
                         item.get("vote_average"),
+                        item.get("vote_count"),
+                        item.get("runtime_seconds"),
                         source,
                         origin,
                     ),
@@ -220,6 +227,7 @@ def upsert_episodes(
                         backdrop_path = COALESCE(?, backdrop_path),
                         overview = COALESCE(?, overview),
                         vote_average = COALESCE(?, vote_average),
+                        vote_count = COALESCE(?, vote_count),
                         runtime_seconds = COALESCE(?, runtime_seconds),
                         external_source = COALESCE(external_source, ?),
                         origin = COALESCE(origin, ?),
@@ -243,6 +251,7 @@ def upsert_episodes(
                         series.get("backdrop_path"),
                         series.get("overview"),
                         series.get("vote_average"),
+                        series.get("vote_count"),
                         rt_sec,
                         source,
                         origin,
@@ -259,9 +268,9 @@ def upsert_episodes(
                         original_title, original_language, original_country,
                         popularity,
                         poster_path, backdrop_path, overview, vote_average,
-                        runtime_seconds,
+                        vote_count, runtime_seconds,
                         external_source, origin, origin_at
-                    ) VALUES(?, 'series', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ) VALUES(?, 'series', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                              strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
                     """,
                     (
@@ -282,6 +291,7 @@ def upsert_episodes(
                         series.get("backdrop_path"),
                         series.get("overview"),
                         series.get("vote_average"),
+                        series.get("vote_count"),
                         rt_sec,
                         source,
                         origin,

@@ -10,6 +10,7 @@ from . import (
     naming,
     policy,
     profiles,
+    quality_gate,
     search_settings,
     seed_settings,
 )
@@ -83,6 +84,27 @@ def handle(
             raise WebError(400, str(exc)[:200])
         app.audit("web.seed_settings", payload=values)
         return 200, {"defaults": values}
+
+    if parts == ["quality"]:
+        if not mutate:
+            return 200, quality_gate.load(db).__dict__
+        rules = quality_gate.save(
+            db,
+            enabled=body.get("enabled"),
+            min_runtime_minutes=body.get("min_runtime_minutes"),
+            min_votes=body.get("min_votes"),
+            require_overview=body.get("require_overview"),
+        )
+        app.audit(
+            "web.quality_gate",
+            payload={
+                "enabled": rules.enabled,
+                "min_runtime_minutes": rules.min_runtime_minutes,
+                "min_votes": rules.min_votes,
+                "require_overview": rules.require_overview,
+            },
+        )
+        return 200, rules.__dict__
 
     if parts == ["search-fallback"]:
         if not mutate:

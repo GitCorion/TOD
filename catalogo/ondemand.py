@@ -1773,10 +1773,11 @@ def search_catalog(db_path, query: str, *, limit: int = 8) -> dict[str, Any]:
     """Búsqueda rápida para la paleta global, sin tocar Radarr/Sonarr."""
     text = (query or "").strip()
     if len(text) < 2:
-        return {"items": [], "total": 0}
+        return {"items": [], "people": [], "total": 0}
     pattern = f"%{text.lower()}%"
     prefix = f"{text.lower()}%"
     word = f"% {text.lower()}%"
+    people_rows: list[dict[str, Any]] = []
     with closing(connect(db_path)) as conn:
         rows = [
             dict(row)
@@ -1798,6 +1799,24 @@ def search_catalog(db_path, query: str, *, limit: int = 8) -> dict[str, Any]:
                 (pattern, pattern, pattern, prefix, word, prefix),
             ).fetchall()
         ]
+        if _table_exists(conn, "monitored_people"):
+            people_rows = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT tmdb_id, name, profile_path, known_for_department, enabled
+                    FROM monitored_people
+                    WHERE lower(name) LIKE ?
+                    ORDER BY CASE
+                        WHEN lower(name) LIKE ? THEN 0
+                        WHEN lower(name) LIKE ? THEN 1
+                        ELSE 2
+                    END, name COLLATE NOCASE ASC
+                    LIMIT 5
+                    """,
+                    (pattern, prefix, word),
+                ).fetchall()
+            ]
     seen_series: set[int] = set()
     items: list[dict[str, Any]] = []
     for row in rows:
@@ -1815,7 +1834,19 @@ def search_catalog(db_path, query: str, *, limit: int = 8) -> dict[str, Any]:
         items.append(row)
         if len(items) >= max(1, min(int(limit), 30)):
             break
-    return {"items": items, "total": len(items)}
+    people_items = [
+        {
+            "kind": "person",
+            "tmdb": int(row["tmdb_id"]),
+            "tmdb_id": int(row["tmdb_id"]),
+            "title": row["name"],
+            "poster_path": row.get("profile_path"),
+            "department": row.get("known_for_department"),
+            "enabled": bool(row.get("enabled", 1)),
+        }
+        for row in people_rows
+    ]
+    return {"items": items, "people": people_items, "total": len(items)}
 
 
 def item_state(db_path, config, item: dict[str, Any], *, qbit=None, arr=None) -> dict[str, Any]:

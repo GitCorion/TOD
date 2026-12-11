@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import urllib.parse
 import urllib.request
@@ -11,7 +12,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import naming, profiles, release_evaluator
+from . import naming, profiles, quality_gate, release_evaluator
 from .db import connect
 from .title_sync import upsert_episodes, upsert_movies
 from .tmdb import TmdbClient, episode_items, movie_item, tv_item
@@ -776,6 +777,36 @@ def upgrade_cutoff_pointers(
 # IMPORT LISTS (Listas automáticas estilo Radarr/Sonarr)
 # ═══════════════════════════════════════════════════════════════════════
 
+MAX_LIST_ITEMS = 200
+
+_TMDB_LIST_URL = re.compile(
+    r"themoviedb\.org/(?:[a-z]{2}(?:-[a-z]{2})?/)?(list|collection)/(\d+)", re.I
+)
+
+
+def _normalize_import_ref(kind: str, ref: str) -> tuple[str, str]:
+    """Acepta el ID numérico o la URL de TMDB en listas y colecciones.
+
+    Si la URL es de otro tipo que el elegido (p. ej. una colección en una
+    «Lista TMDB»), se ajusta el tipo para que coincida con el enlace.
+    """
+    ref = str(ref or "").strip()
+    if kind in ("tmdb_list", "tmdb_collection"):
+        match = _TMDB_LIST_URL.search(ref)
+        if match:
+            url_kind = "tmdb_collection" if match.group(1).lower() == "collection" else "tmdb_list"
+            return url_kind, match.group(2)
+    return kind, ref
+
+
+def _tmdb_id_from_ref(ref: str) -> int:
+    value = str(ref or "").strip()
+    if not value.isdigit():
+        raise ValueError(
+            "Para TMDB usa el ID numérico o pega la URL de la lista/colección"
+        )
+    return int(value)
+
 
 def list_import_lists(db_path: str | Path) -> list[dict[str, Any]]:
     with closing(connect(db_path)) as conn:
@@ -811,6 +842,11 @@ def save_import_list(
         raise ValueError("nombre y referencia de origen obligatorios")
     if kind not in IMPORT_KINDS:
         raise ValueError(f"tipo de lista inválido: {kind}")
+    kind, source_ref = _normalize_import_ref(kind, source_ref)
+    if not source_ref:
+        raise ValueError("nombre y referencia de origen obligatorios")
+    if kind in ("tmdb_list", "tmdb_collection"):
+        source_ref = str(_tmdb_id_from_ref(source_ref))
     if media_kind not in ("movie", "series"):
         raise ValueError("media_kind inválido")
     qp_id = int(data["quality_profile_id"]) if data.get("quality_profile_id") else None
@@ -858,13 +894,30 @@ def delete_import_list(db_path: str | Path, list_id: int) -> bool:
         return cur.rowcount > 0
 
 
+def _fetch_list_pages(
+    tmdb_client: TmdbClient, list_id: int
+) -> list[dict[str, Any]]:
+    """Lee todas las páginas de una lista de TMDB (20 títulos por página)."""
+    first = tmdb_client.list_details(list_id, page=1)
+    items = list(first.get("items") or [])
+    total_pages = max(1, int(first.get("total_pages") or 1))
+    for page in range(2, total_pages + 1):
+        if len(items) >= MAX_LIST_ITEMS:
+            break
+        try:
+            payload = tmdb_client.list_details(list_id, page=page)
+        except Exception:
+            break
+        items.extend(payload.get("items") or [])
+    return items[:MAX_LIST_ITEMS]
+
+
 def _fetch_import_items(
     item: dict[str, Any],
     tmdb_client: TmdbClient | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Obtiene candidatos `(movies, series)` según el tipo de Import List."""
-    kind = item["kind"]
-    ref = str(item["source_ref"] or "").strip()
+    kind, ref = _normalize_import_ref(item["kind"], item["source_ref"])
     media_kind = item["media_kind"]
     movies: list[dict[str, Any]] = []
     series: list[dict[str, Any]] = []
@@ -894,14 +947,17 @@ def _fetch_import_items(
         raise ValueError("sin API key de TMDB configurada")
 
     if kind == "tmdb_collection":
-        col = tmdb_client.collection_details(int(ref))
+        col = tmdb_client.collection_details(_tmdb_id_from_ref(ref))
         for part in col.get("parts") or []:
+            if len(movies) >= MAX_LIST_ITEMS:
+                break
             m = movie_item(part)
             if m:
                 movies.append(m)
     elif kind == "tmdb_list":
-        lst = tmdb_client.list_details(int(ref))
-        for part in lst.get("items") or []:
+        list_id = _tmdb_id_from_ref(ref)
+        parts = _fetch_list_pages(tmdb_client, list_id)
+        for part in parts[:MAX_LIST_ITEMS]:
             if part.get("media_type") == "tv" or media_kind == "series":
                 s = tv_item(part)
                 if s:
@@ -957,6 +1013,36 @@ def run_import_list(
     imported_movies = 0
     imported_series = 0
     keys: list[str] = []
+    filtered: list[dict[str, Any]] = []
+    rules = quality_gate.load(db_path)
+
+    kept_movies: list[dict[str, Any]] = []
+    for movie in movies:
+        decision = quality_gate.evaluate(movie, kind="movie", rules=rules)
+        if decision.allowed:
+            kept_movies.append(movie)
+        else:
+            filtered.append(
+                {
+                    "title": movie.get("title"),
+                    "reason": quality_gate.short_reason(decision, rules),
+                }
+            )
+    movies = kept_movies
+
+    kept_series: list[dict[str, Any]] = []
+    for series in series_items:
+        decision = quality_gate.evaluate(series, kind="series", rules=rules)
+        if decision.allowed:
+            kept_series.append(series)
+        else:
+            filtered.append(
+                {
+                    "title": series.get("title"),
+                    "reason": quality_gate.short_reason(decision, rules),
+                }
+            )
+    series_items = kept_series
 
     if movies:
         res_m = upsert_movies(db_path, movies, source="import_list", origin="import_list")
@@ -998,6 +1084,8 @@ def run_import_list(
             )
 
     status_txt = f"OK ({len(movies)} películas, {len(series_items)} series)"
+    if filtered:
+        status_txt += f", {len(filtered)} filtradas por calidad"
     with closing(connect(db_path)) as conn:
         conn.execute(
             "UPDATE import_lists SET last_run_at = ?, last_status = ? WHERE id = ?",
@@ -1011,6 +1099,7 @@ def run_import_list(
         "inserted_movies": imported_movies,
         "inserted_series": imported_series,
         "keys": keys,
+        "filtered": filtered,
         "status": status_txt,
     }
 

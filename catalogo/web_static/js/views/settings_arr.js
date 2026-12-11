@@ -260,6 +260,10 @@ export function renderArrSettingsSections(data) {
         <div class="tags-wrap" style="margin-bottom:16px">${tagChips || '<span class="tiny faint">Sin etiquetas todavía.</span>'}</div>
 
         <h3 class="tiny muted" style="margin:12px 0 8px;text-transform:uppercase;letter-spacing:.04em">Listas de importación (auto-añadido)</h3>
+        <p class="tiny faint" style="margin:0 0 8px">
+          La sincronización automática se activa en Configuración → Tareas → «Listas de importación» (viene desactivada).
+          Puedes lanzar una lista a mano con «Ejecutar».
+        </p>
         <div class="table-wrap"><table class="table--stack">
           <thead><tr><th>Nombre / Origen</th><th>Contenido</th><th>Perfil / Etiqueta</th><th>Última ejecución</th><th></th></tr></thead>
           <tbody>${listRows || '<tr><td colspan="5" class="tiny faint">Sin listas configuradas.</td></tr>'}</tbody>
@@ -473,7 +477,7 @@ function openImportListModal() {
           <option value="url">URL JSON personalizada</option>
         </select>
       </label>
-      <label class="field"><span>Referencia / ID / URL</span><input name="source_ref" class="input mono" placeholder="ej. 10 o https://..." required></label>
+      <label class="field"><span>Referencia / ID / URL</span><input name="source_ref" class="input mono" placeholder="ID o URL de lista/colección · páginas 1-3 en Populares · query en Discover" required></label>
       <label class="field"><span>Contenido</span>
         <select name="media_kind" class="input">
           <option value="movie">Películas</option>
