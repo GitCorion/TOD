@@ -144,8 +144,8 @@ variables de entorno.
 
 ### Suite completa con perfiles
 
-Si quieres levantar el stack completo (Jellyfin, qBittorrent, Prowlarr,
-Radarr, Sonarr y Seerr) sin duplicar los servicios que ya tengas:
+Para levantar la suite completa (Jellyfin, qBittorrent, Prowlarr, Radarr,
+Sonarr y Seerr) sin duplicar los servicios que ya tengas:
 
 ```bash
 cp .env.suite.example .env
@@ -153,8 +153,9 @@ cp .env.suite.example .env
 docker compose -f docker-compose.suite.yml up -d --build
 ```
 
-Cada servicio tiene su perfil; quita de `COMPOSE_PROFILES` lo que ya tengas y
-apunta TOD a su URL externa. Consulta [docs/SUITE.md](docs/SUITE.md).
+Cada servicio tiene su perfil de Compose; quita de `COMPOSE_PROFILES` lo que
+ya tengas y apunta TOD a su URL externa. Consulta la
+[guía de la suite](docs/SUITE.md).
 
 ### Con systemd (Linux)
 

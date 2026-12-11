@@ -3,9 +3,9 @@
 #   cp .env.suite.example .env
 #   docker compose -f docker-compose.suite.yml up -d --build
 #
-# Cada servicio opcional tiene su perfil y también el perfil `full`. Quien ya
-# tenga Jellyfin, Radarr o Sonarr solo tiene que quitar su perfil de
-# COMPOSE_PROFILES y apuntar TOD a la URL externa.
+# Cada servicio opcional tiene su perfil y también `full`. Si ya tienes
+# Jellyfin, Radarr o Sonarr, quita su perfil de COMPOSE_PROFILES y apunta TOD
+# a la URL externa.
 #
 # Para Real-Debrid + rclone hay un overlay aparte (docker-compose.rclone.yml)
 # que construye una imagen con rclone y PyNaCl sin tocar la imagen normal.
@@ -158,7 +158,7 @@ services:
     container_name: tod-seerr
     restart: unless-stopped
     # Jellyseerr y Overseerr se unificaron en Seerr (febrero 2026).
-    # La imagen corre como UID 1000 y necesita un init propio.
+    # La imagen corre como UID 1000 y no trae init.
     init: true
     profiles: ["seerr", "full"]
     environment:

@@ -1,12 +1,12 @@
 # Overlay opcional para reproducir desde un montaje rclone + Real-Debrid.
 #
-# Requiere un rclone.conf propio en ./data/config/rclone/rclone.conf y un
-# remoto que soporte `rclone link` (el caso documentado es 1fichier):
+# Requiere tu rclone.conf en ./data/config/rclone/rclone.conf y un remoto que
+# soporte `rclone link` (el caso documentado es 1fichier):
 #
 #   docker compose -f docker-compose.suite.yml \
 #                  -f docker-compose.rclone.yml up -d --build
 #
-# Esto construye TOD con rclone y PyNaCl solo para este despliegue; la imagen
+# Construye TOD con rclone y PyNaCl solo para este despliegue; la imagen
 # normal sigue sin rclone. El montaje necesita propagación rshared (Linux).
 
 services:

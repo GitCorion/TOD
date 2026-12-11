@@ -1,5 +1,5 @@
-# Imagen opcional para quien reproduce desde un montaje rclone + Real-Debrid.
-# No se usa en la suite normal: mantiene la imagen principal sin rclone.
+# Imagen opcional para reproducir desde un montaje rclone + Real-Debrid.
+# La suite normal no la usa: mantiene la imagen principal sin rclone.
 #
 #   docker compose -f docker-compose.suite.yml \
 #                  -f docker-compose.rclone.yml up -d --build
