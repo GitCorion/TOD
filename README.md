@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/GitCorion/TOD/actions/workflows/tests.yml"><img alt="tests" src="https://github.com/GitCorion/TOD/actions/workflows/tests.yml/badge.svg"></a>
+  <a href="https://github.com/GitCorion/TOD/releases/latest"><img alt="última release" src="https://img.shields.io/github/v/release/GitCorion/TOD"></a>
   <a href="LICENSE"><img alt="licencia MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <a href="https://www.python.org/"><img alt="Python 3.11 o superior" src="https://img.shields.io/badge/python-3.11%2B-3776AB.svg"></a>
 </p>
@@ -104,6 +105,13 @@ series/Título (Año)/Season 01/Título S01E01 - 1080p Cast.strm
   manteniendo la validez aunque cambie la ruta del fichero en disco.
 - Solo se generan `.strm` para títulos con un release vivo (con seeds) o un
   fichero local/en nube; la reconciliación diaria retira accesos obsoletos.
+
+## Requisitos
+
+- Docker Engine con Compose v2 (instalación recomendada) o Python 3.11+.
+- qBittorrent y, al menos, Prowlarr o Jackett en la misma red.
+- Espacio en disco para descargas y biblioteca.
+- Jellyfin, Radarr y Sonarr son opcionales.
 
 ## Instalación
 
@@ -220,7 +228,8 @@ con precedencia sobre las variables de entorno, dividida en siete secciones bajo
 
 TOD está pensado para ejecutarse en LAN o tras WireGuard (**no exponer el puerto
 `8773` a Internet**). Las rutas de reproducción no requieren token web y los
-secretos se guardan en `var/tod.db` (`0600`). Consulta [SECURITY.md](SECURITY.md).
+secretos se guardan en `var/tod.db` (`0600`), o en `/config/tod.db` en Docker.
+Consulta [SECURITY.md](SECURITY.md).
 
 ## Desarrollo
 
@@ -231,6 +240,8 @@ pip install -e ".[dev]"
 ruff check .
 python -m pytest -q
 ```
+
+El CI ejecuta los mismos tests en Python 3.11, 3.12 y 3.13.
 
 Para instalar como paquete del sistema (`pip install .` y
 `tod service --host 0.0.0.0 --port 8773`), la base de datos se ubica en
@@ -247,6 +258,14 @@ Para instalar como paquete del sistema (`pip install .` y
 - [Glosario de la interfaz](docs/GLOSARIO.md)
 - [Cómo contribuir](CONTRIBUTING.md)
 - [Seguridad](SECURITY.md)
+
+## Agradecimientos
+
+TOD se apoya en [Jellyfin](https://jellyfin.org/),
+[qBittorrent](https://www.qbittorrent.org/), [Prowlarr](https://prowlarr.com/),
+[Jackett](https://github.com/Jackett/Jackett), [Radarr](https://radarr.video/),
+[Sonarr](https://sonarr.tv/) y [TMDB](https://www.themoviedb.org/). La suite
+incluye además [Seerr](https://github.com/seerr-team/seerr) para las peticiones.
 
 ## Licencia
 
